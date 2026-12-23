@@ -432,7 +432,13 @@ unsafe fn ensure_label(text: &str, max_w: i32, font_px: f32, lines: u8) -> Optio
     if let Some(hit) = LABELS.with_borrow(|m| m.get(&key).map(|c| (c.gp, c.w, c.h, c.text_h, c.pad))) { return Some(hit); }
     let built = build_cached_label(&key)?;
     let info = (built.gp, built.w, built.h, built.text_h, built.pad);
-    LABELS.with_borrow_mut(|m| { if m.len() > 512 { m.clear(); } m.insert(key, built); });
+    LABELS.with_borrow_mut(|m| {
+        if m.len() >= 128 {
+            m.clear();
+            m.shrink_to_fit();
+        }
+        m.insert(key, built);
+    });
     Some(info)
 }
 

@@ -55,7 +55,7 @@ pub struct Settings {
     pub pos: (i32, i32),
     pub size: (u32, u32),
     pub to_tray: bool,
-    pub tray_asked: bool, // the first close asked "tray or quit?"; until then closing quits, like the stock one
+    pub tray_asked: bool, // skip blocking first-close modal; user can still enable minimize-to-tray in Settings/tray menu
     pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе
     pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию включено
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
@@ -73,7 +73,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: true, gpu_temp_always: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: true, theme: 2, etw: true, gpu_temp_always: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
     }
 }
 

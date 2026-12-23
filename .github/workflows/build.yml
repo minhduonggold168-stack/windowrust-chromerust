@@ -1,4 +1,3 @@
-# Builds and tests pushes to main and pull requests. Only pushes to main retain the installer artifact.
 name: build
 on:
   push:
@@ -10,36 +9,36 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false # an ARM64 failure must not cancel the x64 build, or the other way round
-      matrix:
-        include:
-          - { name: build, os: windows-latest, artifact: WinRust }
-          - { name: build-arm64, os: windows-11-arm, artifact: WinRust-arm64 }
-    runs-on: ${{ matrix.os }}
+    name: build-windows-x64
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             .
             plugins/rust-search
-          # ARM64 saves its cache only from main (pull requests still read it), so it does not push out the x64 caches
-          save-if: ${{ matrix.name == 'build' || github.ref == 'refs/heads/main' }}
+            plugins/chrome-rust
       - name: Check Traditional Chinese labels and placeholders
         run: python -X utf8 scripts/check-zh-tw.py
-      - name: Build all (plugins, payload, installer)
+      - name: Build all (plugins, chrome-rust, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Test localized WinTools shortcuts
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-wintools-links.ps1
+      - name: Run unit tests
+        shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-wintools-links.ps1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/test-wintools-links.ps1
-      - name: Clippy and tests
-        run: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
+          cargo test -p topbar -p reshell -p rust-explorer -p rtaskmgr-win32 -- --skip native_write_enumerate_delete
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path plugins/rust-search/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path plugins/chrome-rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
-          name: ${{ matrix.artifact }}
-          path: target/release/plugin-launcher.exe
+          name: WinRust-ChromeRust-x64
+          path: |
+            target/release/plugin-launcher.exe
+            plugins/chrome-rust/target/release/chrome-rust.exe

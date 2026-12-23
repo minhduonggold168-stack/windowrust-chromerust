@@ -97,6 +97,16 @@ impl ResCache {
             for path in rx {
                 let r = load(&path);
                 if let Ok(mut g) = m.lock() {
+                    if g.len() >= 256 {
+                        for (_, entry) in g.drain() {
+                            if let Some(res) = entry
+                                && res.icon != 0
+                            {
+                                unsafe { winapi::um::winuser::DestroyIcon(res.icon as *mut _) };
+                            }
+                        }
+                        g.shrink_to_fit();
+                    }
                     g.insert(path.to_lowercase(), Some(r)); // ключ в том же регистре, в котором его ищет get()
                 }
             }

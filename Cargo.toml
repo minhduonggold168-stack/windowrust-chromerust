@@ -78,7 +78,7 @@ members = [
 ]
 # Stay separate projects with their own target\ and Cargo.lock, because they need panic = "unwind" (the profile below is
 # shared by every member): rust-search's service threads must not take the process down.
-exclude = ["plugins/rust-search", "vendor/rust-glass"]
+exclude = ["plugins/rust-search", "plugins/chrome-rust", "vendor/rust-glass"]
 
 [profile.release]
 opt-level = "s"

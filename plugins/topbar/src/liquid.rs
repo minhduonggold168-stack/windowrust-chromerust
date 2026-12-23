@@ -56,8 +56,22 @@ static STATE: AtomicU8 = AtomicU8::new(0);
 static FAILS: AtomicU8 = AtomicU8::new(0); // renders in a row the GPU did not answer
 static PAUSED: AtomicU64 = AtomicU64::new(0); // plain surfaces until this moment, ms
 
+/// Opt-in gate for the heavy WGPU `rust-glass` headless renderer. Default `false` keeps
+/// `topbar.exe` RAM ~65-80 MB lower using native translucent frosted glass.
+pub(crate) fn gpu_liquid_enabled() -> bool {
+    static ENV_ON: OnceLock<bool> = OnceLock::new();
+    let env_on = *ENV_ON.get_or_init(|| {
+        std::env::var("WINRUST_LIQUID_GPU").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    });
+    env_on || crate::dock_anim::config_liquid_gpu()
+}
+
 /// Starts the GPU worker in the background (it takes seconds on a cold start). Safe to call often.
+/// No-op unless `WINRUST_LIQUID_GPU=1` or `dock.json` has `"liquid_gpu": true`.
 pub(crate) fn warm() {
+    if !gpu_liquid_enabled() {
+        return;
+    }
     if STATE.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
         return;
     }
@@ -273,6 +287,10 @@ unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32
         CACHE.with_borrow_mut(|c| {
             if let Some(e) = c.get_mut(&(hwnd as isize)) {
                 e.fade = None;
+                e.was.clear();
+                e.was.shrink_to_fit();
+                e.last.clear();
+                e.last.shrink_to_fit();
             }
         });
     }
@@ -488,13 +506,69 @@ pub(crate) fn note(what: &str) {
 /// The plain colour of a surface without glass, 0x00RRGGBB.
 fn flat(mat: Mat, light: bool) -> u32 {
     match (mat, light) {
-        (Mat::Bar, true) => 0xECEEF2,
-        (Mat::Bar, false) => 0x1E1E22,
-        (Mat::Panel, true) => 0xF2F3F6,
-        (Mat::Panel, false) => 0x1C1C1F,
-        (Mat::Label, true) => 0xFBFBFC,
-        (Mat::Label, false) => 0x2C2C30,
+        (Mat::Bar, true) => 0xF2F2F7,
+        (Mat::Bar, false) => 0x1C1C1E,
+        (Mat::Panel, true) => 0xF2F2F7,
+        (Mat::Panel, false) => 0x1C1C1E,
+        (Mat::Label, true) => 0xF8F8FA,
+        (Mat::Label, false) => 0x242426,
     }
+}
+
+/// Premultiplied BGRA frosted glass surface: neutral translucent fill with a crisp 1 px inner specular hairline.
+fn bake_frosted(w: i32, h: i32, radius: i32, mat: Mat, light: bool) -> (Vec<u32>, Vec<(i32, i32)>) {
+    let r = radius.clamp(0, w.min(h) / 2);
+    let rf = r as f32;
+    let base_rgb = flat(mat, light);
+    let (br, bg, bb) = (((base_rgb >> 16) & 255) as f32, ((base_rgb >> 8) & 255) as f32, (base_rgb & 255) as f32);
+    let base_a = match (mat, light) {
+        (Mat::Label, true) => 240.0 / 255.0,
+        (Mat::Label, false) => 235.0 / 255.0,
+        (_, true) => 0.76,
+        (_, false) => 0.78,
+    };
+    let (spec_rgb, spec_a) = if light { (0.0f32, 0.08f32) } else { (255.0f32, 0.14f32) };
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut spans = vec![(0, w); h as usize];
+    let wf = w as f32;
+    let hf = h as f32;
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        let in_corner_y = y < r || y >= h - r;
+        let mut first = if in_corner_y && r > 0 { r } else { 0 };
+        let cy = if y < r { rf } else if y >= h - r { hf - rf } else { py };
+        for x in 0..w {
+            let fx = x as f32 + 0.5;
+            let dist = if r > 0 && (x < r || x >= w - r) && in_corner_y {
+                let cx = if x < r { rf } else { wf - rf };
+                ((fx - cx).powi(2) + (py - cy).powi(2)).sqrt() - rf
+            } else {
+                let dx = (-fx).max(fx - wf);
+                let dy = (-py).max(py - hf);
+                dx.max(dy)
+            };
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov <= 0.003 {
+                continue;
+            }
+            if in_corner_y && cov >= 0.996 {
+                first = first.min(x);
+            }
+            // Crisp 1 px inner specular hairline around the rounded edge.
+            let border = if dist >= -1.25 && dist < 0.0 { spec_a } else { 0.0 };
+            let out_a = (base_a + border * (1.0 - base_a)) * cov;
+            let mix_ch = |c: f32| {
+                let over = spec_rgb * border + c * base_a * (1.0 - border);
+                (over * cov).round().clamp(0.0, 255.0) as u32
+            };
+            let a_u = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
+            px[(y * w + x) as usize] = (a_u << 24) | (mix_ch(br) << 16) | (mix_ch(bg) << 8) | mix_ch(bb);
+        }
+        if in_corner_y && r > 0 {
+            spans[y as usize] = (first, (w - first).max(first));
+        }
+    }
+    (px, spans)
 }
 
 /// Cuts the rounded corners into an opaque picture: soft edges, alpha premultiplied. Returns the solid span of each row.
@@ -539,7 +613,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let frame = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
     let cfg = winrust_common::style::glass_cfg();
     let light = winrust_common::style::mac_light();
-    let gpu = cfg.liquid && mat != Mat::Label;
+    let gpu = cfg.liquid && mat != Mat::Label && gpu_liquid_enabled();
     if gpu {
         warm();
     }
@@ -568,7 +642,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             let px = grab_for(hwnd, shown, want);
             trace(if shown { "capture-behind" } else { "capture" }, t0, want.right - want.left, want.bottom - want.top);
             CACHE.with_borrow_mut(|c| {
-                if c.len() > 12 {
+                if c.len() > 4 {
                     c.retain(|&k, _| k == id || IsWindow(k as HWND) != 0);
                 }
                 let e = c.entry(id).or_default();
@@ -654,8 +728,8 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                     PAUSED.store(unsafe { crate::now_ms() } + 30_000, Relaxed);
                 }
             }
-            let mut baked = vec![0xFF00_0000 | flat(mat, light); frame.len()];
-            if let Some(px) = &glass {
+            let (baked, spans) = if let Some(px) = &glass {
+                let mut b = vec![0xFF00_0000 | flat(mat, light); frame.len()];
                 // stretched back, between the four nearest: 8-bit fixed point
                 let at = |v: i32, max: i32| {
                     let u = (((v + m) * 2 + 1) * 256 / (2 * f) - 128).clamp(0, (max - 1) * 256);
@@ -665,7 +739,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 for y in 0..h {
                     let (y0, y1, wy) = at(y, lh);
                     let (r0, r1) = (&px[y0 * lw as usize * 4..(y0 + 1) * lw as usize * 4], &px[y1 * lw as usize * 4..(y1 + 1) * lw as usize * 4]);
-                    let dst = &mut baked[(y * w) as usize..((y + 1) * w) as usize];
+                    let dst = &mut b[(y * w) as usize..((y + 1) * w) as usize];
                     for (d, &(x0, x1, wx)) in dst.iter_mut().zip(&xs) {
                         let ch = |c: usize| {
                             let top = r0[x0 * 4 + c] as u32 * (256 - wx) + r0[x1 * 4 + c] as u32 * wx;
@@ -675,8 +749,19 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                         *d = 0xFF00_0000 | ch(0) << 16 | ch(1) << 8 | ch(2);
                     }
                 }
+                let s = cut(&mut b, w, h, radius);
+                (b, s)
+            } else {
+                bake_frosted(w, h, radius, mat, light)
+            };
+            if !gpu {
+                e.cap_px.clear();
+                e.cap_px.shrink_to_fit();
+            } else if !live {
+                e.cap_px.clear();
+                e.cap_px.shrink_to_fit();
             }
-            e.spans = cut(&mut baked, w, h, radius);
+            e.spans = spans;
             // on screen with glass of this size: the frame goes over to the new glass (see `fade_frame`)
             let old = std::mem::replace(&mut e.baked, baked);
             if e.shown && e.was.is_empty() && old.len() == e.last.len() && old.len() == frame.len() {
@@ -684,10 +769,35 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             }
             // a failed render is tried again on the next frame (until the GPU is given up on)
             e.key = if use_gpu && glass.is_none() { Key::default() } else { key };
-            trace(if glass.is_some() { "glass" } else { "plain" }, t0, w, h);
+            trace(if glass.is_some() { "glass" } else { "frosted" }, t0, w, h);
         }
         frame.copy_from_slice(&e.baked);
     });
+}
+
+/// Reconciles per-pixel alpha after GDI/DirectWrite/GDI+ paint over `baked`:
+/// - Untouched frosted pixels keep their exact premultiplied translucent alpha.
+/// - Pixels touched by plain GDI (which zeroes alpha) are restored to opaque alpha (`0xFF`).
+/// - Pixels already premultiplied (DirectWrite/GDI+/`liquid::fill`) keep their exact alpha.
+fn reconcile_alpha(frame: &mut [u32], baked: &[u32], spans: &[(i32, i32)], w: usize, h: usize) {
+    if baked.len() != frame.len() || spans.len() != h {
+        frame.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+        return;
+    }
+    for y in 0..h {
+        let (a, b) = spans[y];
+        let a = (a as usize).min(w);
+        let b = (b as usize).clamp(a, w);
+        let row = &mut frame[y * w..(y + 1) * w];
+        let cut = &baked[y * w..(y + 1) * w];
+        row[..a].copy_from_slice(&cut[..a]);
+        row[b..].copy_from_slice(&cut[b..]);
+        for (p, &bg) in row[a..b].iter_mut().zip(&cut[a..b]) {
+            if *p != bg && (*p >> 24) == 0 {
+                *p |= 0xFF00_0000;
+            }
+        }
+    }
 }
 
 /// The alpha of a frame painted over `base` put right (see `present`, which also shows it): for a window that shows
@@ -700,20 +810,7 @@ pub(crate) unsafe fn finish(hwnd: HWND, bits: *mut u32, w: i32, h: i32) {
     let frame = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
     CACHE.with_borrow_mut(|c| {
         let e = c.entry(hwnd as isize).or_default();
-        if e.baked.len() == frame.len() && e.spans.len() == h as usize {
-            for y in 0..h as usize {
-                let (a, b) = e.spans[y];
-                let row = &mut frame[y * w as usize..(y + 1) * w as usize];
-                let cut = &e.baked[y * w as usize..(y + 1) * w as usize];
-                row[..a as usize].copy_from_slice(&cut[..a as usize]);
-                row[b as usize..].copy_from_slice(&cut[b as usize..]);
-                for p in &mut row[a as usize..b as usize] {
-                    *p |= 0xFF00_0000;
-                }
-            }
-        } else {
-            frame.iter_mut().for_each(|p| *p |= 0xFF00_0000);
-        }
+        reconcile_alpha(frame, &e.baked, &e.spans, w as usize, h as usize);
         e.shown = true;
     });
 }
@@ -796,8 +893,9 @@ pub(crate) unsafe fn tilt(hwnd: HWND, k: f32) {
     let again = TILT.with_borrow_mut(|t| {
         let k = k.clamp(0.0, 1.0);
         let changed = if on { t.hwnd == hwnd as isize && (t.k - k).abs() > 0.0005 } else { t.hwnd == hwnd as isize && t.k != k };
-        if t.hwnd != hwnd as isize {
+        if t.hwnd != hwnd as isize || k == 0.0 {
             t.frame.clear();
+            t.frame.shrink_to_fit();
         }
         (t.hwnd, t.k) = (hwnd as isize, k);
         changed && !t.frame.is_empty()
@@ -932,8 +1030,14 @@ fn blend(p: &mut u32, src: [f32; 3], a: f32) {
         *p = 0xFF00_0000 | (src[2] as u32) << 16 | (src[1] as u32) << 8 | src[0] as u32;
     } else if a > 0.003 {
         let d = *p;
-        let m = |dc: u32, sc: f32| (dc as f32 + (sc - dc as f32) * a) as u32;
-        *p = 0xFF00_0000 | m(d >> 16 & 255, src[2]) << 16 | m(d >> 8 & 255, src[1]) << 8 | m(d & 255, src[0]);
+        let da = ((d >> 24) & 255) as f32 / 255.0;
+        let out_a = a + da * (1.0 - a);
+        let inv = 1.0 - a;
+        let m = |dc: u32, sc: f32| (sc * a + dc as f32 * inv).round().clamp(0.0, 255.0) as u32;
+        *p = ((out_a * 255.0).round().clamp(0.0, 255.0) as u32) << 24
+            | m((d >> 16) & 255, src[2]) << 16
+            | m((d >> 8) & 255, src[1]) << 8
+            | m(d & 255, src[0]);
     }
 }
 
@@ -1046,5 +1150,26 @@ mod tests {
             assert!(CACHE.with_borrow(|c| c.get(&(hwnd as isize)).is_some_and(|e| e.fade.is_none() && e.was.is_empty())));
         }
         forget(hwnd);
+    }
+
+    #[test]
+    fn frosted_glass_preserves_translucent_alpha_and_restores_gdi_text() {
+        let (w, h) = (40, 20);
+        let (baked, spans) = bake_frosted(w, h, 8, Mat::Bar, false);
+        let center_idx = (10 * w + 20) as usize;
+        let center_a = baked[center_idx] >> 24;
+        assert!((195..=205).contains(&center_a), "dark frosted center alpha expected ~199, got {center_a}");
+        assert_eq!(baked[0] >> 24, 0, "outer corner pixel must be transparent for click-through");
+
+        let mut frame = baked.clone();
+        // Simulate GDI TextOutW overwriting a pixel with RGB and zeroing its alpha byte.
+        frame[center_idx] = 0x00EE_ECEC;
+        // Simulate a premultiplied blended wash pixel.
+        frame[center_idx + 1] = 0x8050_5050;
+        reconcile_alpha(&mut frame, &baked, &spans, w as usize, h as usize);
+        assert_eq!(frame[center_idx] >> 24, 0xFF, "GDI text pixel must become opaque");
+        assert_eq!(frame[center_idx + 1] >> 24, 0x80, "premultiplied blended pixel keeps alpha");
+        assert_eq!(frame[center_idx + 2] >> 24, center_a, "untouched frosted glass pixel keeps translucent alpha");
+        assert_eq!(frame[0] >> 24, 0, "outer corner remains transparent");
     }
 }

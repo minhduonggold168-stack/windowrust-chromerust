@@ -264,6 +264,7 @@ fn main() {
         search_rect: Cell::new(R::new(0, 0, 0, 0)),
         run_rect: Cell::new(R::new(0, 0, 0, 0)),
         last_tick: Cell::new(Instant::now()),
+        was_hidden: Cell::new(false),
     });
     app.apply_theme();
     {

@@ -16,10 +16,26 @@ static CHORD_NEEDS_E8: AtomicBool = AtomicBool::new(false);
 static SENDINPUT_BLOCKED: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_STOCK_START_UNTIL: AtomicU64 = AtomicU64::new(0);
 static WIN_HELD: AtomicU32 = AtomicU32::new(0); // Win+key still down: auto-repeat must not re-fire the action
+static SWALLOWED_GEN: AtomicU64 = AtomicU64::new(0);
 static PREV_DESKTOP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 thread_local! {
     static SWALLOWED_KEYS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static SEEN_SWALLOWED_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Clears any stale modifier/switcher state left behind by lost key-up events (UAC, Alt+Tab, Ctrl+Alt+Del, focus loss).
+pub(super) fn reset_hook_state() {
+    WIN_ALONE.store(false, Relaxed);
+    WIN_DOWN.store(0, Relaxed);
+    SWALLOWED_WIN.store(0, Relaxed);
+    SWALLOWED_L.store(false, Relaxed);
+    CHORD_NEEDS_E8.store(false, Relaxed);
+    WIN_HELD.store(0, Relaxed);
+    TILE_KEY_DOWN.store(false, Relaxed);
+    TILE_VK.store(0, Relaxed);
+    SWITCHING.store(false, Relaxed);
+    SWALLOWED_GEN.fetch_add(1, Relaxed);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,7 +349,16 @@ fn lock_key_repeat_and_release_do_not_retrigger() {
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if n >= 0 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kb_hook_inner(n, w, l)))
+        .unwrap_or_else(|_| CallNextHookEx(null_mut(), n, w, l))
+}
+
+unsafe fn kb_hook_inner(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let cur_gen = SWALLOWED_GEN.load(Relaxed);
+    if SEEN_SWALLOWED_GEN.replace(cur_gen) != cur_gen {
+        SWALLOWED_KEYS.with_borrow_mut(|keys| keys.clear());
+    }
+    if n >= 0 && l != 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
         // the settings window waits for the new screenshot hotkey
@@ -688,6 +713,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
                 }
                 return 1;
+            }
+            if SWITCHING.load(Relaxed) && !SW_VISIBLE.load(Relaxed) {
+                // Lost Alt release or dismissed switcher: never keep swallowing Delete/Return/arrows.
+                SWITCHING.store(false, Relaxed);
             }
             if SWITCHING.load(Relaxed) {
                 if k.vkCode == VK_ESCAPE as u32 && down {

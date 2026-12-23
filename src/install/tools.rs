@@ -74,6 +74,10 @@ pub(crate) fn ks_dir() -> PathBuf {
     program_files().join("rust-shortcuts")
 }
 
+pub(crate) fn cr_dir() -> PathBuf {
+    program_files().join("chrome-rust")
+}
+
 pub(crate) fn pu_dir() -> PathBuf {
     program_files().join("purge")
 }
@@ -256,6 +260,15 @@ pub(crate) fn ks_install() -> Result<(), String> {
 
 pub(crate) fn ks_uninstall() -> Result<(), String> {
     tool_remove("rust-shortcuts.exe", &ks_dir(), Some("WinRust Shortcuts"));
+    Ok(())
+}
+
+pub(crate) fn cr_install() -> Result<(), String> {
+    tool_install("chrome-rust.exe", &cr_dir(), Some("Chrome Rust"))
+}
+
+pub(crate) fn cr_uninstall() -> Result<(), String> {
+    tool_remove("chrome-rust.exe", &cr_dir(), Some("Chrome Rust"));
     Ok(())
 }
 

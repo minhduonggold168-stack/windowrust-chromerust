@@ -1043,6 +1043,7 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", uk: "Немає підключення до мережі").into(),
         },
         CPU_METER => widgets::cpu_tip(),
+        RAM_CHIP => "Bộ nhớ RAM - bấm để xem Top 5 tiến trình".into(),
         VOL_I => vol_tip(),
         DEV_I => crate::devbat::list().iter().map(|d| format!("{} {}%", d.name, d.pct)).collect::<Vec<_>>().join("  ·  "),
         BAT_I => match BAT.get() {

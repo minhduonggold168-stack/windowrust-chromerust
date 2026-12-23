@@ -101,10 +101,44 @@ pub fn import_explorer_once(folders: &[KnownFolder]) {
     let _ = import_explorer(&file, folders);
 }
 
+fn standard_user_dirs() -> Vec<PathBuf> {
+    let profile = env::var_os("USERPROFILE").map(PathBuf::from);
+    [
+        (&FOLDERID_Desktop, "Desktop"),
+        (&FOLDERID_Downloads, "Downloads"),
+        (&FOLDERID_Documents, "Documents"),
+        (&FOLDERID_Pictures, "Pictures"),
+    ]
+    .into_iter()
+    .filter_map(|(id, fallback)| {
+        crate::sh::known_dir(id)
+            .or_else(|| profile.as_ref().map(|p| p.join(fallback)))
+    })
+    .collect()
+}
+
+fn init_work_pins(file: &Path, candidates: &[PathBuf]) -> io::Result<bool> {
+    if file.exists() { return Ok(false); }
+    let mut paths = Vec::<PathBuf>::new();
+    for raw in candidates {
+        if let Some(path) = normalize(raw) {
+            if path.is_dir() && !paths.iter().any(|p| same_path(p, &path)) {
+                paths.push(path);
+            }
+        }
+    }
+    if paths.is_empty() { return Ok(false); }
+    write_list(file, &paths)?;
+    Ok(true)
+}
+
 fn import_explorer(file: &Path, folders: &[KnownFolder]) -> io::Result<()> {
     // Another window may have started at the same time; only one of us writes the first list.
     let _guard = EditLock::acquire()?;
     if file.exists() { return Ok(()); }
+    if init_work_pins(file, &standard_user_dirs())? {
+        return Ok(());
+    }
     let imported = crate::explorer_pins::pinned_folders();
     let mut paths = Vec::<PathBuf>::new();
     for path in imported {
@@ -268,5 +302,33 @@ mod tests {
         let mut v = list();
         assert!(!reorder(&mut v, 9, 0)); // gone meanwhile
         assert!(reorder(&mut v, 0, 99) && v.last() == Some(&PathBuf::from("a"))); // past the end: last
+    }
+
+    #[test]
+    fn init_work_pins_writes_existing_in_order_and_preserves_user_file() {
+        let base = env::temp_dir().join(format!("winrust-pins-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let desk = base.join("Desktop");
+        let dl = base.join("Downloads");
+        let docs = base.join("Documents");
+        let pics = base.join("Pictures");
+        let missing = base.join("MissingFolder");
+        for d in [&desk, &dl, &docs, &pics] { fs::create_dir_all(d).unwrap(); }
+        let file = base.join("rust-explorer-pins.txt");
+        let wrote = init_work_pins(&file, &[desk.clone(), missing, dl.clone(), docs.clone(), desk.clone(), pics.clone()]).unwrap();
+        assert!(wrote);
+        let content = fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines[0], HEADER);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(PathBuf::from(lines[1]), desk);
+        assert_eq!(PathBuf::from(lines[2]), dl);
+        assert_eq!(PathBuf::from(lines[3]), docs);
+        assert_eq!(PathBuf::from(lines[4]), pics);
+        let custom = format!("{HEADER}\n{}\n", docs.display());
+        fs::write(&file, &custom).unwrap();
+        assert!(!init_work_pins(&file, &[desk, dl, pics]).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), custom);
+        let _ = fs::remove_dir_all(&base);
     }
 }

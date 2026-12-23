@@ -56,7 +56,13 @@ pub(crate) unsafe fn ensure(list: *mut c_void, path: &Path, px: i32) {
             Some(Entry::Ready(t)) => t.px == px,
             None => false,
         };
-        if !known { m.insert(path.to_path_buf(), Entry::Loading { px }); }
+        if !known {
+            if m.len() >= 96 {
+                m.clear();
+                m.shrink_to_fit();
+            }
+            m.insert(path.to_path_buf(), Entry::Loading { px });
+        }
         !known
     });
     if !need { return; }

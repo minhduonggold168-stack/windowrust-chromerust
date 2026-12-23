@@ -309,16 +309,19 @@ pub(super) fn next_spot((x, y): (i32, i32), mons: &[[i32; 4]]) -> Option<(i32, i
 
 /// Only while a window is being dragged (#314): a middle click carries the pointer, and the window with it, to the next monitor.
 pub(super) unsafe extern "system" fn drag_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if n >= 0 && (w == WM_MBUTTONDOWN as usize || w == WM_MBUTTONUP as usize) {
-        let p = (*(l as *const MSLLHOOKSTRUCT)).pt;
-        if let Some((x, y)) = next_spot((p.x, p.y), &monitors()) {
-            if w == WM_MBUTTONDOWN as usize {
-                SetCursorPos(x, y);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if n >= 0 && (w == WM_MBUTTONDOWN as usize || w == WM_MBUTTONUP as usize) && l != 0 {
+            let p = (*(l as *const MSLLHOOKSTRUCT)).pt;
+            if let Some((x, y)) = next_spot((p.x, p.y), &monitors()) {
+                if w == WM_MBUTTONDOWN as usize {
+                    SetCursorPos(x, y);
+                }
+                return 1; // the window under the pointer never sees the click
             }
-            return 1; // the window under the pointer never sees the click
         }
-    }
-    CallNextHookEx(null_mut(), n, w, l)
+        CallNextHookEx(null_mut(), n, w, l)
+    }))
+    .unwrap_or_else(|_| CallNextHookEx(null_mut(), n, w, l))
 }
 
 pub(super) unsafe fn drag_watch(on: bool) {

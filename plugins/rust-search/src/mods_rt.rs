@@ -155,6 +155,18 @@ pub unsafe fn reset(h: HWND) {
     }
 }
 
+/// Unhooks keyboard and WinEvent hooks cleanly when the launcher window closes.
+pub unsafe fn shutdown() {
+    let (hooks, kb) = rt(|r| (std::mem::take(&mut r.hooks), std::mem::take(&mut r.kb)));
+    for h in hooks {
+        let _ = windows_sys::Win32::UI::Accessibility::UnhookWinEvent(h as _);
+    }
+    if kb != 0 {
+        UnhookWindowsHookEx(kb as _);
+    }
+    TYPED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// Once a second while a mod has timers or widgets.
 pub unsafe fn tick() {
     let all = scripts();
@@ -214,7 +226,7 @@ pub unsafe fn tick() {
                 Err(_) => "⚠".into(), // the reason is in the mod's log
             };
             {
-                let mut w = WIDGETS.lock().unwrap();
+                let mut w = WIDGETS.lock().unwrap_or_else(|e| e.into_inner());
                 w.retain(|x| !(x.0 == si && x.1 == i));
                 w.push((si, i, text));
             }
@@ -240,6 +252,9 @@ fn event(name: &str, mut go: impl FnMut(Arc<Script>, rhai::FnPtr)) {
 unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if obj != 0 || child != 0 || !script_host::is_real_window(h) {
         return;
+    }
+    if ev == EVENT_SYSTEM_FOREGROUND {
+        TYPED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     let name = if ev == EVENT_SYSTEM_FOREGROUND { "window_focused" } else { "window_opened" };
     let Some(w) = script_host::WinHost.windows().into_iter().find(|w| w.hwnd == h as i64) else { return };
@@ -277,38 +292,45 @@ pub fn search_rows(q: &str, all: &Scripts) -> Vec<String> {
 /// Text expansions: the last typed characters, matched against the mods' triggers. Only the user's own keystrokes count
 /// (injected ones, ours included, are skipped); Ctrl / Alt shortcuts, Enter, Tab, arrows and clicks start over.
 unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let k = &*(l as *const KBDLLHOOKSTRUCT);
-    if n >= 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) && k.flags & LLKHF_INJECTED == 0 {
-        let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-        let mut typed = TYPED.lock().unwrap();
-        match k.vkCode as u16 {
-            VK_BACK => _ = typed.pop(),
-            VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL => {}
-            _ if (down(VK_CONTROL) && !down(VK_MENU)) || (down(VK_MENU) && !down(VK_CONTROL)) || down(VK_LWIN) || down(VK_RWIN) => typed.clear(),
-            vk => {
-                let mut state = [0u8; 256];
-                if down(VK_SHIFT) {
-                    state[VK_SHIFT as usize] = 0x80;
-                }
-                if GetKeyState(VK_CAPITAL as i32) & 1 != 0 {
-                    state[VK_CAPITAL as usize] = 1;
-                }
-                let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), null_mut()));
-                let mut buf = [0u16; 8];
-                // flag 4: do not change the keyboard state (dead keys keep working in the app)
-                let r = ToUnicodeEx(vk as u32, k.scanCode, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 4, layout);
-                match String::from_utf16(&buf[..r.max(0) as usize]) {
-                    Ok(s) if r > 0 && !s.chars().any(char::is_control) => {
-                        typed.push_str(&s);
-                        let cut = typed.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
-                        typed.drain(..cut);
-                        let hit = EXPAND.lock().unwrap().iter().position(|(t, _, _)| typed.ends_with(t.as_str()));
-                        if let Some(i) = hit {
-                            typed.clear();
-                            PostMessageW(MAIN.load(Relaxed) as HWND, WM_EXPAND, i, 0);
-                        }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kb_hook_inner(n, w, l)))
+        .unwrap_or_else(|_| CallNextHookEx(null_mut(), n, w, l))
+}
+
+unsafe fn kb_hook_inner(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if n >= 0 && l != 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) {
+        let k = &*(l as *const KBDLLHOOKSTRUCT);
+        if k.flags & LLKHF_INJECTED == 0 {
+            let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            let mut typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+            match k.vkCode as u16 {
+                VK_BACK => _ = typed.pop(),
+                VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL => {}
+                _ if (down(VK_CONTROL) && !down(VK_MENU)) || (down(VK_MENU) && !down(VK_CONTROL)) || down(VK_LWIN) || down(VK_RWIN) => typed.clear(),
+                vk => {
+                    let mut state = [0u8; 256];
+                    if down(VK_SHIFT) {
+                        state[VK_SHIFT as usize] = 0x80;
                     }
-                    _ => typed.clear(),
+                    if GetKeyState(VK_CAPITAL as i32) & 1 != 0 {
+                        state[VK_CAPITAL as usize] = 1;
+                    }
+                    let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), null_mut()));
+                    let mut buf = [0u16; 8];
+                    // flag 4: do not change the keyboard state (dead keys keep working in the app)
+                    let r = ToUnicodeEx(vk as u32, k.scanCode, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 4, layout);
+                    match String::from_utf16(&buf[..r.max(0) as usize]) {
+                        Ok(s) if r > 0 && !s.chars().any(char::is_control) => {
+                            typed.push_str(&s);
+                            let cut = typed.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
+                            typed.drain(..cut);
+                            let hit = EXPAND.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|(t, _, _)| typed.ends_with(t.as_str()));
+                            if let Some(i) = hit {
+                                typed.clear();
+                                PostMessageW(MAIN.load(Relaxed) as HWND, WM_EXPAND, i, 0);
+                            }
+                        }
+                        _ => typed.clear(),
+                    }
                 }
             }
         }
@@ -318,7 +340,7 @@ unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 /// WM_EXPAND: the trigger was just typed; erase it and type the block's text.
 pub fn expand(i: usize) {
-    let Some((trigger, si, bi)) = EXPAND.lock().unwrap().get(i).cloned() else { return };
+    let Some((trigger, si, bi)) = EXPAND.lock().unwrap_or_else(|e| e.into_inner()).get(i).cloned() else { return };
     let Some(sc) = scripts().get(si).cloned().flatten() else { return };
     std::thread::spawn(move || {
         let Some(f) = sc.expand.get(bi).map(|x| x.1.clone()) else { return };

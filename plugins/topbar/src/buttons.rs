@@ -654,7 +654,13 @@ pub(super) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < vol_end { VOL_I } else if d < bat_end || (!devs && BAT.get().0 >= 0) { BAT_I } else if devs { DEV_I } else { NONE };
     }
     if x >= l.wid.0 {
-        return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };
+        if x < l.wid.0 + widgets::meter_width() {
+            return CPU_METER;
+        }
+        if widgets::ram_hit(x) {
+            return RAM_CHIP;
+        }
+        return NONE;
     }
     if x >= l.apps.0 {
         // no chevron when nothing is hidden: the first kept icon then sits in its slot

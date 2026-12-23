@@ -185,6 +185,18 @@ const PLUGINS: &[Plugin] = &[
         glyph: "\u{E765}", // keyboard
     },
     Plugin {
+        name: "chrome-rust",
+        title: Tr("Браузер Chrome Rust", "Chrome Rust", "Chrome Rust", "Chrome Rust", "Chrome Rust"),
+        group: APPS,
+        desc: Tr("Лёгкий браузер на Rust (WebView2): вкладки, вход в Google, загрузчик YouTube (144p-4K, аудио, обложки), история и закладки.", "Lightweight Rust browser (WebView2): tabs, Google sign-in, YouTube downloader (144p-4K, audio, thumbnails), history and bookmarks.", "軽量な Rust 製ブラウザー (WebView2): タブ、Google ログイン、YouTube ダウンローダー (144p-4K、音声、サムネイル)、履歴とブックマーク。", "Navegador leve em Rust (WebView2): abas, login do Google, downloader do YouTube (144p-4K, áudio, miniaturas), histórico e favoritos.", "轻量级 Rust 浏览器（WebView2）：多标签、Google 登录、YouTube 下载器（144p-4K、音频、缩略图）、历史记录和书签。"),
+        warn: Tr("Ничего системного не меняется: файл в Program Files и ярлык «Chrome Rust» в меню Пуск.", "Nothing in the system is changed: a file in Program Files and a 'Chrome Rust' Start menu shortcut.", "システムは何も変更されません: Program Files 内のファイルとスタート メニューの「Chrome Rust」ショートカットのみです。", "Nada no sistema é alterado: um arquivo em Program Files e um atalho 'Chrome Rust' no menu Iniciar.", "不更改系统里的任何东西：只在 Program Files 里放一个文件，并建一个「Chrome Rust」开始菜单快捷方式。"),
+        installed: || cr_dir().join("chrome-rust.exe").is_file(),
+        actions: Some((cr_install, cr_uninstall)),
+        settings: false,
+        bulk: true,
+        glyph: "\u{E774}", // globe
+    },
+    Plugin {
         name: "rust-explorer-app",
         title: Tr("Файловый менеджер", "File manager", "ファイル マネージャー", "Gerenciador de arquivos", "文件管理器"),
         group: APPS,

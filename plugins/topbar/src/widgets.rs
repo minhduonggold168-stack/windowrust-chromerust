@@ -11,6 +11,19 @@ use std::sync::Mutex;
 
 static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static STAMP: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
+thread_local! {
+    static RAM_SPAN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // (left, right) of clickable RAM XX% pill
+}
+
+pub(crate) fn ram_hit(x: i32) -> bool {
+    let (l, r) = RAM_SPAN.get();
+    r > l && x >= l && x < r
+}
+
+pub(crate) fn ram_cx(x0: i32) -> i32 {
+    let (l, r) = RAM_SPAN.get();
+    if r > l { (l + r) / 2 } else { x0 + sc(24) }
+}
 
 fn file() -> Option<PathBuf> {
     winrust_common::mods::widgets_file()
@@ -213,7 +226,9 @@ fn own() -> (Vec<String>, bool) {
     }
     let mut ram: Option<String> = None;
     if crate::opt(Opt::MemWidget) != 0 {
-        ram = Some(format!("RAM {}%", mem_load()));
+        let pct = crate::ram_guard::latest().load_pct;
+        let pct = if pct > 0 { pct } else { mem_load() };
+        ram = Some(format!("RAM {pct}%"));
     }
     // compact (the default off): CPU and RAM share one pill, CPU over RAM, instead of two pills of the row
     match (cpu, ram) {
@@ -318,9 +333,11 @@ pub(crate) fn width() -> i32 {
         return meter_width();
     }
     unsafe {
+        let f_mono = crate::paint::mono_font();
         let [_, f_small, _, _] = bar_fonts();
+        let f_num = if f_mono.is_null() { f_small } else { f_mono };
         let dc = CreateCompatibleDC(null_mut());
-        let w: i32 = slots(dc, f_small, &t).iter().map(|w| w + sc(GAP)).sum::<i32>() + sc(GAP);
+        let w: i32 = slots(dc, f_num, &t).iter().map(|w| w + sc(GAP)).sum::<i32>() + sc(GAP);
         DeleteDC(dc);
         w + meter_width()
     }
@@ -333,16 +350,23 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
     }
     let t = texts();
     if t.is_empty() || vert() {
+        RAM_SPAN.set((0, 0));
         return;
     }
+    let f_mono = crate::paint::mono_font();
     let [_, f_small, _, _] = bar_fonts();
-    let ws = slots(dc, f_small, &t); // the widths `width()` gave the layout: a pill keeps its size when it is repainted
+    let f_num = if f_mono.is_null() { f_small } else { f_mono };
+    let ws = slots(dc, f_num, &t); // tabular Consolas widths keep digits stable across updates
     let mut x = x0 + meter + sc(GAP);
     let (pt, pb) = (top + sc(4), bot - sc(4));
+    let mut found_ram = (0, 0);
     for (i, s) in t.iter().enumerate() {
         let w = ws.get(i).copied().unwrap_or(0);
+        if s.contains("RAM ") {
+            found_ram = (x, x + w);
+        }
         fill(dc, RECT { left: x, top: pt, right: x + w, bottom: pb }, mix(pal().bg, pal().hover, 0.8), sc(8));
-        SelectObject(dc, f_small);
+        SelectObject(dc, f_num);
         if s.contains('\n') {
             // the compact pill: one line per reading, each centred in its own half, never overlapping
             let slot = (pb - pt) / s.lines().count() as i32;
@@ -355,6 +379,7 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
         }
         x += w + sc(GAP);
     }
+    RAM_SPAN.set(found_ram);
 }
 
 #[cfg(test)]

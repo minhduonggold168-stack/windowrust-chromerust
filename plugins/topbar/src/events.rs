@@ -90,6 +90,9 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 drop_target::note_window(w, true); // the activation history a drag's bring picks from
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
+            if SWITCHING.load(Relaxed) && !SW_VISIBLE.load(Relaxed) {
+                crate::run::reset_hook_state();
+            }
             if crate::run::suppressing_stock_start() && crate::run::is_stock_start(w) {
                 let launcher = crate::run::launcher_hwnd();
                 let prev = APP_FG.get();

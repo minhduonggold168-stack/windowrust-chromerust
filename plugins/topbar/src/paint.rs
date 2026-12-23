@@ -526,6 +526,26 @@ pub(super) unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts
 }
 
+/// Cached tabular monospace font (`Consolas`) for numeric readouts (`RAM XX%`, clock digits, stats).
+pub(super) unsafe fn mono_font() -> HFONT {
+    thread_local! {
+        static MONO: Cell<(u64, HFONT)> = const { Cell::new((0, null_mut())) };
+    }
+    let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 };
+    let kt = if mac_dock() { mac::side().0 } else { 1.0 };
+    let px = ((12 * pct / 100) as f32 * kt * SCALE.get()).round().max(1.0) as u64;
+    let (cached_px, cached_f) = MONO.get();
+    if cached_px == px && !cached_f.is_null() {
+        return cached_f;
+    }
+    if !cached_f.is_null() {
+        DeleteObject(cached_f);
+    }
+    let f = CreateFontW(-(px as i32), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Consolas").as_ptr());
+    MONO.set((px, f));
+    f
+}
+
 /// A layered window is driven either by SetLayeredWindowAttributes or by UpdateLayeredWindow; changing over takes a
 /// fresh WS_EX_LAYERED. GetLayeredWindowAttributes succeeds only in the first mode.
 pub(super) unsafe fn layer(hwnd: HWND, per_pixel: bool) {
@@ -689,7 +709,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
         background(bits, cr.right, h)
     };
-    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
+    let _pm = winrust_common::dwrite::premultiplied_scope(alpha < 255 || (style().glass() && !liquid::gpu_liquid_enabled()));
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -904,8 +924,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         present(hwnd, wdc, dc, bits, &bg, cr, alpha);
     }
     SelectObject(dc, of);
-    if BUSY.get() {
-        SetTimer(hwnd, 4, 16, None); // next animation frame
+    if BUSY.get() || (mac_dock() && !dock_anim::is_settled()) {
+        SetTimer(hwnd, 4, if mac_dock() { dock_frame_ms() } else { 16 }, None); // next animation frame
     } else {
         KillTimer(hwnd, 4);
     }

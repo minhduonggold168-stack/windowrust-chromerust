@@ -251,7 +251,13 @@ pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool)>> {
             let shown = name_of(c, SIGDN_NORMALDISPLAY)?;
             use windows::Win32::System::SystemServices::SFGAO_FOLDER;
             let folder = c.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0);
-            ITEMS.with_borrow_mut(|m| m.insert(dir.join(&shown), c.clone()));
+            ITEMS.with_borrow_mut(|m| {
+                if m.len() >= 128 {
+                    m.clear();
+                    m.shrink_to_fit();
+                }
+                m.insert(dir.join(&shown), c.clone());
+            });
             Some((shown, folder))
         }).collect())
     }

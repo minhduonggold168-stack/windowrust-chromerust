@@ -73,6 +73,7 @@ pub(super) unsafe fn alt_tab(back: bool) {
             if GetAsyncKeyState(VK_MENU as i32) < 0 {
                 keys(&[0xE8]); // the hook ate the Tab: a lone Alt release would open the active app's menu bar
             }
+            SW_VISIBLE.store(false, Relaxed);
             return SWITCHING.store(false, Relaxed);
         }
         SW.set((v, if n == 1 { 0 } else if back { n - 1 } else { 1 }));
@@ -113,6 +114,7 @@ pub(super) unsafe fn sw_layout(sw: HWND) {
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
     SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SW_VISIBLE.store(true, Relaxed);
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
 }
@@ -188,6 +190,8 @@ pub(super) unsafe fn toggle_task_grid() {
 }
 
 pub(super) unsafe fn alt_done(cancel: bool) {
+    SW_VISIBLE.store(false, Relaxed);
+    SWITCHING.store(false, Relaxed);
     let sw = SWWND.get();
     KillTimer(sw, SW_CLIP_TIMER);
     KillTimer(sw, SW_OUTSIDE_TIMER);

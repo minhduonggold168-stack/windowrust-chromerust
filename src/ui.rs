@@ -408,6 +408,7 @@ fn tile_color(name: &str) -> u32 {
         "wiztree" => rgb(191, 90, 242),
         "photoview" => rgb(255, 55, 95),
         "rust-shortcuts" => rgb(50, 173, 230),
+        "chrome-rust" => rgb(48, 164, 108),
         "wintools" => rgb(48, 176, 199),
         "debloat" => rgb(100, 210, 255),
         "purge" => rgb(255, 69, 58),

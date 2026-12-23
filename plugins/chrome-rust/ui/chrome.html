@@ -1,0 +1,2780 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Chrome Rust</title>
+<style>
+  :root {
+    --bg: #161617;
+    --surface: #1B1B1D;
+    --input: #202022;
+    --hover: #28282B;
+    --border: #2C2C30;
+    --text: #ECECED;
+    --muted: #8B8B90;
+    --accent: #30A46C;
+    --danger: #D16969;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    color: var(--text);
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    font-size: 12.5px;
+    overflow: hidden;
+  }
+
+  .chrome-root {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 76px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    z-index: 20;
+  }
+
+  body.has-bm-bar .chrome-root {
+    height: 104px;
+  }
+
+  .tab-bar {
+    height: 34px;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tabs-scroll {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    height: 100%;
+    scrollbar-width: none;
+  }
+
+  .tabs-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tabs-scroll.tabs-dragging .tab:not(.dragging) {
+    transition: transform 120ms ease;
+  }
+
+  .tabs-scroll.tabs-no-transition .tab {
+    transition: none !important;
+  }
+
+  .tab {
+    height: 29px;
+    flex: 0 1 184px;
+    width: 184px;
+    min-width: 72px;
+    max-width: 210px;
+    background: var(--bg);
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 5px 5px 0 0;
+    padding: 0 6px 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    cursor: pointer;
+    position: relative;
+    touch-action: none;
+  }
+
+  .tab.pinned {
+    flex: 0 0 38px;
+    width: 38px;
+    min-width: 38px;
+    max-width: 38px;
+    padding: 0;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .tab.pinned .tab-title,
+  .tab.pinned .tab-close {
+    display: none;
+  }
+
+  .tab:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .tab.active {
+    background: var(--input);
+    border-color: var(--border);
+    color: var(--text);
+    height: 30px;
+    margin-bottom: -1px;
+    z-index: 2;
+  }
+
+  .tab.dragging {
+    z-index: 10;
+    transition: none !important;
+    cursor: grabbing;
+  }
+
+  .tab.suspended .tab-title {
+    color: #6B6B71;
+  }
+
+  .tab-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tab-icon img {
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    object-fit: contain;
+  }
+
+  .tab-icon svg {
+    width: 13px;
+    height: 13px;
+    stroke: var(--muted);
+    stroke-width: 1.5;
+    fill: none;
+  }
+
+  .spinner {
+    width: 11px;
+    height: 11px;
+    border: 1.5px solid #3A3A40;
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .tab-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
+  .tab-audio {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .tab-audio.muted {
+    color: var(--muted);
+  }
+
+  .tab-audio:hover {
+    background: #343438;
+    color: var(--text);
+  }
+
+  .tab-audio svg {
+    width: 12px;
+    height: 12px;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    fill: none;
+  }
+
+  .tab-close {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .tab-close:hover {
+    background: #343438;
+    color: var(--text);
+  }
+
+  .tab-close svg {
+    width: 11px;
+    height: 11px;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    fill: none;
+  }
+
+  .tab-add {
+    width: 28px;
+    height: 26px;
+    flex: 0 0 28px;
+    margin-left: 4px;
+    margin-bottom: 3px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .tabbar-spacer {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .tab-add:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .tab-add svg {
+    width: 14px;
+    height: 14px;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    fill: none;
+  }
+
+  .incognito-badge {
+    height: 22px;
+    margin: 0 4px 5px 4px;
+    padding: 0 7px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--input);
+    color: var(--muted);
+    font-size: 11px;
+    display: none;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .incognito-badge.visible {
+    display: inline-flex;
+  }
+
+  .toolbar {
+    height: 42px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    position: relative;
+  }
+
+  .nav-group, .right-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    position: relative;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .icon-btn.active {
+    background: var(--hover);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .icon-btn svg,
+  .dl-btn svg,
+  .action-btn svg,
+  .menu-item svg {
+    width: 15px;
+    height: 15px;
+    stroke: currentColor;
+    stroke-width: 1.55;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    fill: none;
+    flex-shrink: 0;
+  }
+
+  .btn-badge-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: none;
+  }
+
+  .btn-badge-dot.visible {
+    display: block;
+  }
+
+  .omni-wrap {
+    flex: 1;
+    min-width: 140px;
+    position: relative;
+  }
+
+  .omni {
+    width: 100%;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0 5px 0 6px;
+    gap: 5px;
+  }
+
+  .omni:focus-within {
+    border-color: #46464C;
+  }
+
+  .sec-btn {
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .sec-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .sec-btn.secure {
+    color: var(--accent);
+  }
+
+  .sec-btn svg {
+    width: 13px;
+    height: 13px;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    fill: none;
+  }
+
+  .url-input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    user-select: text;
+  }
+
+  .url-input::placeholder {
+    color: var(--muted);
+  }
+
+  .zoom-pill {
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--muted);
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    cursor: pointer;
+    display: none;
+    align-items: center;
+  }
+
+  .zoom-pill.visible {
+    display: inline-flex;
+  }
+
+  .zoom-pill:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .omni-btn {
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .omni-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .omni-btn.starred {
+    color: var(--accent);
+  }
+
+  .omni-btn svg {
+    width: 14px;
+    height: 14px;
+    stroke: currentColor;
+    stroke-width: 1.55;
+    fill: none;
+  }
+
+  .omni-btn.starred svg {
+    fill: var(--accent);
+  }
+
+  .suggest-pop {
+    position: fixed;
+    top: 72px;
+    left: 104px;
+    width: 520px;
+    max-width: calc(100vw - 120px);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+  }
+
+  .suggest-pop.open {
+    display: flex;
+  }
+
+  .suggest-row {
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+  }
+
+  .suggest-row:hover,
+  .suggest-row.selected {
+    background: var(--hover);
+  }
+
+  .suggest-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .suggest-kind {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 10px;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0 4px;
+    flex-shrink: 0;
+    text-transform: uppercase;
+  }
+
+  .suggest-kind.bookmark {
+    color: var(--accent);
+    border-color: #2D5340;
+  }
+
+  .suggest-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .suggest-url {
+    color: var(--muted);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 210px;
+    flex-shrink: 0;
+  }
+
+  .dl-btn {
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid #325442;
+    border-radius: 5px;
+    background: var(--input);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .dl-btn.visible {
+    display: inline-flex;
+  }
+
+  .dl-btn:hover, .dl-btn.active {
+    background: var(--hover);
+  }
+
+  .yt-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .yt-dot.live {
+    background: var(--danger);
+  }
+
+  .num {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bar-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: 0%;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  .bookmarks-bar {
+    height: 28px;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  body.has-bm-bar .bookmarks-bar {
+    display: flex;
+  }
+
+  .bm-item {
+    height: 22px;
+    max-width: 170px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 0;
+  }
+
+  .bm-item:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .bm-item.folder {
+    border-color: var(--border);
+    color: var(--text);
+  }
+
+  .backdrop {
+    position: fixed;
+    top: 76px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: transparent;
+    display: none;
+    z-index: 10;
+  }
+
+  body.has-bm-bar .backdrop {
+    top: 104px;
+  }
+
+  .backdrop.open {
+    display: block;
+  }
+
+  .popover {
+    position: fixed;
+    top: 82px;
+    right: 8px;
+    width: 390px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 96px);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: none;
+    flex-direction: column;
+    z-index: 30;
+    overflow: hidden;
+  }
+
+  body.has-bm-bar .popover {
+    top: 110px;
+    max-height: calc(100vh - 124px);
+  }
+
+  .popover.open {
+    display: flex;
+  }
+
+  .popover.menu-pop {
+    width: 268px;
+  }
+
+  .popover.site-pop {
+    right: auto;
+    left: 104px;
+    width: 300px;
+  }
+
+  .popover.ctx-pop {
+    right: auto;
+    top: 34px;
+    left: 20px;
+    width: 230px;
+  }
+
+  body.has-bm-bar .popover.ctx-pop {
+    top: 34px;
+  }
+
+  .pop-head {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pop-title-wrap {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .pop-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .pop-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .live-pill {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--danger);
+    border: 1px solid #593232;
+    border-radius: 3px;
+    padding: 0 4px;
+  }
+
+  .tool-banner {
+    padding: 8px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-banner.visible {
+    display: flex;
+  }
+
+  .tool-banner-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .yt-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 8px 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .yt-tab {
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .yt-tab:hover {
+    color: var(--text);
+  }
+
+  .yt-tab.active {
+    background: var(--bg);
+    border-color: var(--border);
+    color: var(--text);
+    margin-bottom: -1px;
+  }
+
+  .yt-sort-btn {
+    margin-left: auto;
+    margin-bottom: 3px;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--input);
+    color: var(--muted);
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+
+  .yt-sort-btn:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .filter-strip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    overflow-x: auto;
+  }
+
+  .filter-btn {
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .filter-btn:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .filter-btn.active {
+    color: var(--accent);
+    border-color: #2D5340;
+    background: var(--input);
+  }
+
+  .pop-body {
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+  }
+
+  .empty-state {
+    padding: 10px 8px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .note {
+    margin-top: 4px;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .stream-row, .dl-row {
+    width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--input);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: inherit;
+    text-align: left;
+  }
+
+  .stream-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    min-height: 36px;
+  }
+
+  .stream-row:hover {
+    background: var(--hover);
+  }
+
+  .stream-row.highlight {
+    border-color: #325442;
+  }
+
+  .stream-left {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .stream-tag {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--accent);
+    border: 1px solid #2D5340;
+    border-radius: 4px;
+    padding: 0 4px;
+    white-space: nowrap;
+  }
+
+  .stream-sub {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .stream-size {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    color: var(--text);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .thumb-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0;
+  }
+
+  .thumb-preview {
+    width: 100%;
+    max-height: 196px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+  }
+
+  .thumb-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .thumb-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .kind-tag {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 4px;
+    font-family: 'Consolas', ui-monospace, monospace;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+
+  .kind-tag.yt {
+    color: var(--accent);
+    border-color: #2D5340;
+  }
+
+  .dl-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .dl-row-name {
+    font-size: 12px;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dl-row-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .dl-row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .track {
+    width: 100%;
+    height: 3px;
+    background: var(--bg);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .track-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+  }
+
+  .pop-foot {
+    padding: 7px 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .action-btn {
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--input);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .action-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .action-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .action-btn.accent {
+    border-color: #325442;
+    color: var(--accent);
+  }
+
+  .action-btn.danger {
+    color: var(--danger);
+  }
+
+  .menu-list {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .menu-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 2px;
+  }
+
+  .menu-item {
+    height: 29px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+  }
+
+  .menu-item:hover {
+    background: var(--hover);
+  }
+
+  .menu-shortcut {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .zoom-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text);
+  }
+
+  .zoom-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .site-row {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .site-row:last-child {
+    border-bottom: none;
+  }
+
+  .find-bar {
+    position: fixed;
+    top: 80px;
+    right: 10px;
+    width: 320px;
+    height: 36px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px 0 8px;
+    z-index: 25;
+  }
+
+  body.has-bm-bar .find-bar {
+    top: 108px;
+  }
+
+  .find-bar.open {
+    display: flex;
+  }
+
+  .find-input {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    user-select: text;
+  }
+
+  .find-count {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 0 4px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body class="has-bm-bar">
+  <div class="chrome-root">
+    <div class="tab-bar">
+      <div class="tabs-scroll" id="tabsScroll"></div>
+      <button class="tab-add" id="btnNewTab" title="Tab mới (Ctrl+T)" aria-label="Tab mới">
+        <svg viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+      </button>
+      <div class="tabbar-spacer"></div>
+      <span class="incognito-badge" id="incognitoBadge">Ẩn danh</span>
+    </div>
+
+    <div class="toolbar">
+      <div class="nav-group">
+        <button class="icon-btn" id="btnBack" title="Quay lại (Alt+Left)" aria-label="Quay lại" disabled>
+          <svg viewBox="0 0 16 16"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg>
+        </button>
+        <button class="icon-btn" id="btnForward" title="Tiến tới (Alt+Right)" aria-label="Tiến tới" disabled>
+          <svg viewBox="0 0 16 16"><path d="M5.5 3.5L10 8l-4.5 4.5"/></svg>
+        </button>
+        <button class="icon-btn" id="btnReload" title="Tải lại (F5 / Ctrl+R)" aria-label="Tải lại">
+          <svg id="reloadIcon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.35-3.43"/><path d="M13 3v3.5H9.5"/></svg>
+        </button>
+      </div>
+
+      <div class="omni-wrap">
+        <div class="omni" id="omniBox">
+          <button class="sec-btn" id="btnSiteInfo" title="Cài đặt trang web" aria-label="Cài đặt trang web">
+            <svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+          </button>
+          <input class="url-input" id="urlInput" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="Nhập URL hoặc tìm kiếm..." value="chromerust://newtab">
+          <button class="zoom-pill" id="zoomPill" title="Đặt lại thu phóng (Ctrl+0)">100%</button>
+          <button class="omni-btn" id="btnBookmark" title="Dấu trang (Ctrl+D)" aria-label="Dấu trang">
+            <svg viewBox="0 0 16 16"><path d="M8 2.2l1.8 3.65 4.02.58-2.91 2.84.69 4L8 11.38 4.4 13.27l.69-4-2.91-2.84 4.02-.58z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="right-group">
+        <button class="dl-btn" id="btnYt" title="Tải video / audio / thumbnail YouTube">
+          <span class="yt-dot" id="ytDot"></span>
+          <svg viewBox="0 0 16 16"><path d="M8 2.5v7.2"/><path d="M5 7l3 3 3-3"/><path d="M3 13h10"/></svg>
+          <span id="ytBtnLabel">Tải YT</span>
+        </button>
+        <button class="icon-btn" id="btnDownloads" title="Tải xuống (Ctrl+J)" aria-label="Tải xuống">
+          <svg viewBox="0 0 16 16"><path d="M8 2.5v7.2"/><path d="M5 7l3 3 3-3"/><path d="M3 12.8h10"/></svg>
+          <span class="btn-badge-dot" id="dlDot"></span>
+        </button>
+        <button class="icon-btn" id="btnMenu" title="Menu" aria-label="Menu">
+          <svg viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="0.9" fill="currentColor" stroke="none"/><circle cx="8" cy="12.5" r="0.9" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </div>
+
+      <div class="bar-progress" id="barProgress"></div>
+    </div>
+
+    <div class="bookmarks-bar" id="bookmarksBar"></div>
+  </div>
+
+  <div class="backdrop" id="backdrop"></div>
+  <div class="suggest-pop" id="suggestPop"></div>
+
+  <div class="find-bar" id="findBar">
+    <input class="find-input" id="findInput" type="text" placeholder="Tìm trong trang..." spellcheck="false">
+    <span class="find-count" id="findCount">0/0</span>
+    <button class="icon-btn" id="btnFindPrev" title="Trước (Shift+Enter)" aria-label="Trước">
+      <svg viewBox="0 0 16 16"><path d="M4.5 9.8L8 6.2l3.5 3.6"/></svg>
+    </button>
+    <button class="icon-btn" id="btnFindNext" title="Tiếp (Enter)" aria-label="Tiếp">
+      <svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.8l3.5-3.6"/></svg>
+    </button>
+    <button class="icon-btn" id="btnFindClose" title="Đóng (Esc)" aria-label="Đóng">
+      <svg viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+    </button>
+  </div>
+
+  <section class="popover ctx-pop" id="tabCtxPop" aria-label="Menu tab">
+    <div class="menu-list" id="tabCtxList"></div>
+  </section>
+
+  <section class="popover ctx-pop" id="folderPop" aria-label="Thư mục dấu trang">
+    <div class="menu-list" id="folderList"></div>
+  </section>
+
+  <section class="popover site-pop" id="sitePop" aria-label="Cài đặt trang web">
+    <div class="pop-head">
+      <div class="pop-title-wrap">
+        <div class="pop-title" id="siteHost">Trang hiện tại</div>
+        <div class="pop-sub" id="siteSec">Kết nối</div>
+      </div>
+      <button class="icon-btn" data-close-pop title="Đóng (Esc)" aria-label="Đóng">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div id="siteBody"></div>
+  </section>
+
+  <section class="popover" id="ytPop" aria-label="Tải video YouTube">
+    <div class="pop-head">
+      <div class="pop-title-wrap">
+        <div class="pop-title" id="ytTitle">Chưa nhận diện video</div>
+        <div class="pop-sub" id="ytSub">Mở video YouTube để chọn chất lượng</div>
+      </div>
+      <button class="icon-btn" data-close-pop title="Đóng (Esc)" aria-label="Đóng">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="tool-banner" id="ytToolBanner">
+      <div class="tool-banner-row">
+        <span id="ytToolMsg">Thiếu yt-dlp/ffmpeg để lấy 480p–4K</span>
+        <button class="action-btn accent" id="btnInstallTools">Cài công cụ tải 4K</button>
+      </div>
+      <div class="track" id="ytToolTrack" style="display:none">
+        <div class="track-fill" id="ytToolFill"></div>
+      </div>
+    </div>
+    <div class="yt-tabs">
+      <button class="yt-tab active" data-yt-tab="video">Video</button>
+      <button class="yt-tab" data-yt-tab="audio">Audio</button>
+      <button class="yt-tab" data-yt-tab="thumbnail">Thumbnail</button>
+      <button class="yt-sort-btn" id="btnYtSort" title="Đổi thứ tự độ phân giải">Thấp → Cao</button>
+    </div>
+    <div class="pop-body" id="ytBody"></div>
+  </section>
+
+  <section class="popover" id="dlPop" aria-label="Tải xuống">
+    <div class="pop-head">
+      <div class="pop-title-wrap">
+        <div class="pop-title">Tải xuống</div>
+        <div class="pop-sub">Video, audio, thumbnail và tệp web</div>
+      </div>
+      <button class="icon-btn" data-close-pop title="Đóng (Esc)" aria-label="Đóng">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="filter-strip" id="dlFilters">
+      <button class="filter-btn active" data-dl-filter="all">Tất cả</button>
+      <button class="filter-btn" data-dl-filter="video">Video</button>
+      <button class="filter-btn" data-dl-filter="audio">Audio</button>
+      <button class="filter-btn" data-dl-filter="thumbnail">Thumbnail</button>
+      <button class="filter-btn" data-dl-filter="web">Web</button>
+    </div>
+    <div class="pop-body" id="dlBody"></div>
+    <div class="pop-foot">
+      <button class="action-btn" id="btnOpenDlFolder">Mở thư mục</button>
+      <button class="action-btn" id="btnAllDownloads">Xem tất cả</button>
+    </div>
+  </section>
+
+  <section class="popover menu-pop" id="menuPop" aria-label="Menu">
+    <div class="menu-list">
+      <button class="menu-item" data-menu="new_tab"><span>Tab mới</span><span class="menu-shortcut">Ctrl+T</span></button>
+      <button class="menu-item" data-menu="new_window"><span>Cửa sổ mới</span><span class="menu-shortcut">Ctrl+N</span></button>
+      <button class="menu-item" data-menu="new_incognito"><span>Cửa sổ ẩn danh</span><span class="menu-shortcut">Ctrl+Shift+N</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="toggle_bookmarks_bar"><span id="menuBmBarLabel">Ẩn thanh dấu trang</span><span class="menu-shortcut">Ctrl+Shift+B</span></button>
+      <button class="menu-item" data-menu="open_bookmarks"><span>Dấu trang</span><span class="menu-shortcut">Ctrl+Shift+O</span></button>
+      <button class="menu-item" data-menu="open_history"><span>Lịch sử</span><span class="menu-shortcut">Ctrl+H</span></button>
+      <button class="menu-item" data-menu="open_downloads"><span>Tải xuống</span><span class="menu-shortcut">Ctrl+J</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="open_find"><span>Tìm trong trang</span><span class="menu-shortcut">Ctrl+F</span></button>
+      <button class="menu-item" data-menu="print_page"><span>In trang</span><span class="menu-shortcut">Ctrl+P</span></button>
+      <button class="menu-item" data-menu="save_page"><span>Lưu trang</span><span class="menu-shortcut">Ctrl+S</span></button>
+      <button class="menu-item" data-menu="view_source"><span>Xem mã nguồn</span><span class="menu-shortcut">Ctrl+U</span></button>
+      <button class="menu-item" data-menu="open_devtools"><span>Công cụ nhà phát triển</span><span class="menu-shortcut">F12</span></button>
+      <div class="menu-sep"></div>
+      <div class="zoom-row">
+        <span>Thu phóng</span>
+        <div class="zoom-controls">
+          <button class="action-btn" data-menu="zoom_out">-</button>
+          <span class="num" id="menuZoomPct" style="min-width:38px;text-align:center">100%</span>
+          <button class="action-btn" data-menu="zoom_in">+</button>
+        </div>
+      </div>
+      <button class="menu-item" data-menu="toggle_fullscreen"><span>Toàn màn hình</span><span class="menu-shortcut">F11</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="open_settings"><span>Cài đặt</span></button>
+    </div>
+  </section>
+
+<script>
+(function () {
+  const send = (obj) => window.ipc.postMessage(JSON.stringify(obj));
+
+  const tabsScroll = document.getElementById('tabsScroll');
+  const incognitoBadge = document.getElementById('incognitoBadge');
+  const btnNewTab = document.getElementById('btnNewTab');
+  const btnBack = document.getElementById('btnBack');
+  const btnForward = document.getElementById('btnForward');
+  const btnReload = document.getElementById('btnReload');
+  const reloadIcon = document.getElementById('reloadIcon');
+  const omniBox = document.getElementById('omniBox');
+  const btnSiteInfo = document.getElementById('btnSiteInfo');
+  const urlInput = document.getElementById('urlInput');
+  const zoomPill = document.getElementById('zoomPill');
+  const btnBookmark = document.getElementById('btnBookmark');
+  const btnYt = document.getElementById('btnYt');
+  const ytDot = document.getElementById('ytDot');
+  const ytBtnLabel = document.getElementById('ytBtnLabel');
+  const btnDownloads = document.getElementById('btnDownloads');
+  const dlDot = document.getElementById('dlDot');
+  const btnMenu = document.getElementById('btnMenu');
+  const barProgress = document.getElementById('barProgress');
+  const bookmarksBar = document.getElementById('bookmarksBar');
+  const backdrop = document.getElementById('backdrop');
+  const suggestPop = document.getElementById('suggestPop');
+
+  const findBar = document.getElementById('findBar');
+  const findInput = document.getElementById('findInput');
+  const findCount = document.getElementById('findCount');
+  const btnFindPrev = document.getElementById('btnFindPrev');
+  const btnFindNext = document.getElementById('btnFindNext');
+  const btnFindClose = document.getElementById('btnFindClose');
+
+  const tabCtxPop = document.getElementById('tabCtxPop');
+  const tabCtxList = document.getElementById('tabCtxList');
+  const folderPop = document.getElementById('folderPop');
+  const folderList = document.getElementById('folderList');
+
+  const sitePop = document.getElementById('sitePop');
+  const siteHost = document.getElementById('siteHost');
+  const siteSec = document.getElementById('siteSec');
+  const siteBody = document.getElementById('siteBody');
+
+  const ytPop = document.getElementById('ytPop');
+  const ytTitle = document.getElementById('ytTitle');
+  const ytSub = document.getElementById('ytSub');
+  const ytToolBanner = document.getElementById('ytToolBanner');
+  const ytToolMsg = document.getElementById('ytToolMsg');
+  const btnInstallTools = document.getElementById('btnInstallTools');
+  const ytToolTrack = document.getElementById('ytToolTrack');
+  const ytToolFill = document.getElementById('ytToolFill');
+  const btnYtSort = document.getElementById('btnYtSort');
+  const ytBody = document.getElementById('ytBody');
+
+  const dlPop = document.getElementById('dlPop');
+  const dlBody = document.getElementById('dlBody');
+  const btnOpenDlFolder = document.getElementById('btnOpenDlFolder');
+  const btnAllDownloads = document.getElementById('btnAllDownloads');
+
+  const menuPop = document.getElementById('menuPop');
+  const menuZoomPct = document.getElementById('menuZoomPct');
+  const menuBmBarLabel = document.getElementById('menuBmBarLabel');
+
+  let state = {
+    incognito: false,
+    tabs: [],
+    activeTabId: null,
+    canBack: false,
+    canForward: false,
+    loading: false,
+    displayUrl: 'chromerust://newtab',
+    currentHost: '',
+    bookmarked: false,
+    bookmarksBarVisible: true,
+    bookmarks: [],
+    adblockEnabled: false,
+    siteWhitelisted: false,
+    zoom: 1.0,
+    ytVideoId: null,
+    ytProbing: false,
+    ytInfo: null,
+    ytTab: 'video',
+    ytReverse: false,
+    toolInstall: null,
+    ytdlpAvailable: false,
+    ffmpegAvailable: false,
+    downloads: [],
+    dlFilter: 'all',
+    popover: null,
+    ctxTabId: null,
+    findOpen: false,
+    isEditingUrl: false,
+    suggestions: [],
+    suggestIdx: -1
+  };
+
+  let drag = null;
+  let pendingRenderTabs = false;
+  let suppressClickTabId = null;
+  let suggestTimer = null;
+
+  tabsScroll.addEventListener('wheel', (e) => {
+    if (tabsScroll.scrollWidth > tabsScroll.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      tabsScroll.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
+
+  function clearEl(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function fmtBytes(n) {
+    if (n == null || !isFinite(n) || n <= 0) return '0 B';
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return Math.round(n) + ' B';
+  }
+
+  function fmtSpeed(bps) {
+    if (bps == null || !isFinite(bps) || bps <= 0) return '';
+    return fmtBytes(bps) + '/s';
+  }
+
+  function fmtDuration(sec) {
+    if (sec == null || sec <= 0) return '';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = Math.floor(sec % 60);
+    const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncOverlayToHost() {
+    const sugOpen = suggestPop.classList.contains('open');
+    send({
+      type: 'overlay',
+      popover: Boolean(state.popover || sugOpen),
+      find: state.findOpen
+    });
+  }
+
+  function hideSuggestions() {
+    if (suggestPop.classList.contains('open')) {
+      suggestPop.classList.remove('open');
+      state.suggestions = [];
+      state.suggestIdx = -1;
+      syncOverlayToHost();
+    }
+  }
+
+  function setPopover(name, anchorX) {
+    hideSuggestions();
+    state.popover = (state.popover === name && name !== 'ctx' && name !== 'folder') ? null : name;
+    ytPop.classList.toggle('open', state.popover === 'yt');
+    dlPop.classList.toggle('open', state.popover === 'dl');
+    menuPop.classList.toggle('open', state.popover === 'menu');
+    sitePop.classList.toggle('open', state.popover === 'site');
+    tabCtxPop.classList.toggle('open', state.popover === 'ctx');
+    folderPop.classList.toggle('open', state.popover === 'folder');
+    if (state.popover === 'site') {
+      const r = omniBox.getBoundingClientRect();
+      sitePop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 310)) + 'px';
+    }
+    if (state.popover === 'ctx' && anchorX != null) {
+      tabCtxPop.style.left = Math.max(6, Math.min(anchorX, window.innerWidth - 240)) + 'px';
+    }
+    if (state.popover === 'folder' && anchorX != null) {
+      folderPop.style.top = (state.bookmarksBarVisible ? 104 : 76) + 'px';
+      folderPop.style.left = Math.max(6, Math.min(anchorX, window.innerWidth - 240)) + 'px';
+    }
+    btnYt.classList.toggle('active', state.popover === 'yt');
+    btnDownloads.classList.toggle('active', state.popover === 'dl');
+    btnMenu.classList.toggle('active', state.popover === 'menu');
+    backdrop.classList.toggle('open', Boolean(state.popover));
+    syncOverlayToHost();
+    if (state.popover === 'dl') renderDownloads();
+    if (state.popover === 'yt') renderYtPopover();
+    if (state.popover === 'site') renderSitePopover();
+  }
+
+  function closePopover() {
+    if (!state.popover && !suggestPop.classList.contains('open')) return;
+    state.popover = null;
+    ytPop.classList.remove('open');
+    dlPop.classList.remove('open');
+    menuPop.classList.remove('open');
+    sitePop.classList.remove('open');
+    tabCtxPop.classList.remove('open');
+    folderPop.classList.remove('open');
+    btnYt.classList.remove('active');
+    btnDownloads.classList.remove('active');
+    btnMenu.classList.remove('active');
+    backdrop.classList.remove('open');
+    hideSuggestions();
+    syncOverlayToHost();
+  }
+
+  function setFindOpen(open) {
+    state.findOpen = open;
+    findBar.classList.toggle('open', open);
+    syncOverlayToHost();
+    if (open) {
+      closePopover();
+      findInput.focus();
+      findInput.select();
+    } else {
+      findCount.textContent = '0/0';
+      send({ type: 'find_stop' });
+      send({ type: 'focus_content' });
+    }
+  }
+
+  function makeSvg(paths, viewBox) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', viewBox || '0 0 16 16');
+    for (const def of paths) {
+      const n = document.createElementNS(ns, def.tag || 'path');
+      for (const [k, v] of Object.entries(def)) {
+        if (k !== 'tag') n.setAttribute(k, v);
+      }
+      svg.appendChild(n);
+    }
+    return svg;
+  }
+
+  function globeSvg() {
+    return makeSvg([
+      { tag: 'circle', cx: '8', cy: '8', r: '5.5' },
+      { d: 'M2.5 8h11M8 2.5c1.8 1.6 1.8 9.4 0 11M8 2.5c-1.8 1.6-1.8 9.4 0 11' }
+    ]);
+  }
+
+  function audioSvg(muted) {
+    if (muted) {
+      return makeSvg([
+        { d: 'M3 6.2h2.5L9 3.2v9.6l-3.5-3H3z' },
+        { d: 'M11 6.2l3.4 3.4M14.4 6.2L11 9.6' }
+      ]);
+    }
+    return makeSvg([
+      { d: 'M3 6.2h2.5L9 3.2v9.6l-3.5-3H3zM11.5 6a3 3 0 0 1 0 4' }
+    ]);
+  }
+
+  function closeSvg() {
+    return makeSvg([{ d: 'M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6' }]);
+  }
+
+  function openTabContextMenu(tab, x) {
+    state.ctxTabId = tab.id;
+    clearEl(tabCtxList);
+    const items = [
+      { label: 'Tab mới bên cạnh', fn: () => send({ type: 'new_tab_next', tab_id: tab.id }) },
+      { label: 'Nhân bản tab', fn: () => send({ type: 'duplicate_tab', tab_id: tab.id }) },
+      { label: tab.pinned ? 'Bỏ ghim tab' : 'Ghim tab', fn: () => send({ type: 'toggle_pin_tab', tab_id: tab.id }) },
+      { label: tab.muted ? 'Bật tiếng trang' : 'Tắt tiếng trang', fn: () => send({ type: 'toggle_mute_tab', tab_id: tab.id }) },
+      { label: 'Tải lại', fn: () => send({ type: 'reload_tab', tab_id: tab.id }) },
+      null,
+      { label: 'Đóng các tab khác', fn: () => send({ type: 'close_other_tabs', tab_id: tab.id }) },
+      { label: 'Đóng các tab bên phải', fn: () => send({ type: 'close_tabs_right', tab_id: tab.id }) },
+      { label: 'Mở lại tab vừa đóng', shortcut: 'Ctrl+Shift+T', fn: () => send({ type: 'reopen_tab' }) }
+    ];
+    for (const it of items) {
+      if (!it) {
+        const sep = document.createElement('div');
+        sep.className = 'menu-sep';
+        tabCtxList.appendChild(sep);
+        continue;
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'menu-item';
+      const l = document.createElement('span');
+      l.textContent = it.label;
+      b.appendChild(l);
+      if (it.shortcut) {
+        const sc = document.createElement('span');
+        sc.className = 'menu-shortcut';
+        sc.textContent = it.shortcut;
+        b.appendChild(sc);
+      }
+      b.addEventListener('click', () => {
+        closePopover();
+        it.fn();
+      });
+      tabCtxList.appendChild(b);
+    }
+    setPopover('ctx', x);
+  }
+
+  function cleanupDrag() {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    try {
+      if (d.el && d.el.hasPointerCapture && d.el.hasPointerCapture(d.pointerId)) {
+        d.el.releasePointerCapture(d.pointerId);
+      }
+    } catch (_) {}
+    tabsScroll.classList.remove('tabs-dragging');
+    const children = tabsScroll.querySelectorAll('.tab');
+    for (const node of children) {
+      node.classList.remove('dragging');
+      node.style.transform = '';
+    }
+  }
+
+  function applySiblingDisplacements(d) {
+    for (let i = 0; i < d.nodes.length; i++) {
+      if (i === d.fromIndex) continue;
+      let shift = 0;
+      if (d.targetIndex > d.fromIndex && i > d.fromIndex && i <= d.targetIndex) {
+        shift = -d.step;
+      } else if (d.targetIndex < d.fromIndex && i >= d.targetIndex && i < d.fromIndex) {
+        shift = d.step;
+      }
+      d.nodes[i].style.transform = shift ? `translateX(${shift}px)` : '';
+    }
+  }
+
+  function cancelActiveDrag() {
+    if (!drag) return;
+    const wasActive = drag.active;
+    tabsScroll.classList.add('tabs-no-transition');
+    cleanupDrag();
+    if (wasActive && pendingRenderTabs) {
+      pendingRenderTabs = false;
+      renderTabs();
+    }
+    requestAnimationFrame(() => {
+      tabsScroll.classList.remove('tabs-no-transition');
+    });
+  }
+
+  window.addEventListener('blur', cancelActiveDrag);
+
+  function renderTabs() {
+    if (drag && drag.active) {
+      pendingRenderTabs = true;
+      return;
+    }
+    pendingRenderTabs = false;
+    incognitoBadge.classList.toggle('visible', state.incognito);
+    clearEl(tabsScroll);
+
+    const pinnedCount = state.tabs.reduce((acc, t) => acc + (t.pinned ? 1 : 0), 0);
+
+    state.tabs.forEach((tab, idx) => {
+      const el = document.createElement('div');
+      el.className = 'tab'
+        + (tab.id === state.activeTabId ? ' active' : '')
+        + (tab.suspended ? ' suspended' : '')
+        + (tab.pinned ? ' pinned' : '');
+      el.dataset.tabId = String(tab.id);
+      const dom = hostOf(tab.url || '');
+      el.title = dom ? `${tab.title || 'Tab mới'}\n${dom}` : (tab.title || 'Tab mới');
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'tab-icon';
+      if (tab.loading) {
+        const sp = document.createElement('span');
+        sp.className = 'spinner';
+        iconWrap.appendChild(sp);
+      } else if (tab.favicon_url && /^https?:\/\//i.test(tab.favicon_url)) {
+        const img = document.createElement('img');
+        img.src = tab.favicon_url;
+        img.alt = '';
+        img.onerror = () => {
+          clearEl(iconWrap);
+          iconWrap.appendChild(globeSvg());
+        };
+        iconWrap.appendChild(img);
+      } else {
+        iconWrap.appendChild(globeSvg());
+      }
+      el.appendChild(iconWrap);
+
+      const title = document.createElement('span');
+      title.className = 'tab-title';
+      title.textContent = tab.title || 'Tab mới';
+      el.appendChild(title);
+
+      if (tab.audio || tab.muted) {
+        const aud = document.createElement('button');
+        aud.type = 'button';
+        aud.className = 'tab-audio' + (tab.muted ? ' muted' : '');
+        aud.title = tab.muted ? 'Bật tiếng tab' : 'Tắt tiếng tab';
+        aud.appendChild(audioSvg(tab.muted));
+        aud.addEventListener('click', (e) => {
+          e.stopPropagation();
+          send({ type: 'toggle_mute_tab', tab_id: tab.id });
+        });
+        el.appendChild(aud);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'tab-close';
+      closeBtn.type = 'button';
+      closeBtn.title = 'Đóng tab (Ctrl+W)';
+      closeBtn.appendChild(closeSvg());
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        send({ type: 'close_tab', tab_id: tab.id });
+      });
+      el.appendChild(closeBtn);
+
+      el.addEventListener('click', () => {
+        if (suppressClickTabId === tab.id) {
+          suppressClickTabId = null;
+          return;
+        }
+        send({ type: 'activate_tab', tab_id: tab.id });
+      });
+      el.addEventListener('auxclick', (e) => {
+        if (e.button === 1 && !tab.pinned) {
+          e.preventDefault();
+          send({ type: 'close_tab', tab_id: tab.id });
+        }
+      });
+      el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        cancelActiveDrag();
+        openTabContextMenu(tab, e.clientX);
+      });
+
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target && e.target.closest && (e.target.closest('.tab-close') || e.target.closest('.tab-audio'))) {
+          return;
+        }
+        cleanupDrag();
+        drag = {
+          tabId: tab.id,
+          el,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startScrollLeft: tabsScroll.scrollLeft,
+          active: false,
+          fromIndex: idx,
+          targetIndex: idx,
+          pinned: Boolean(tab.pinned),
+          nodes: [],
+          rects: [],
+          minIdx: tab.pinned ? 0 : pinnedCount,
+          maxIdx: tab.pinned ? Math.max(0, pinnedCount - 1) : Math.max(pinnedCount, state.tabs.length - 1),
+          step: 0,
+          minDx: 0,
+          maxDx: 0
+        };
+      });
+
+      el.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        const rawDx = (e.clientX - drag.startX) + (tabsScroll.scrollLeft - drag.startScrollLeft);
+        if (!drag.active) {
+          if (Math.abs(rawDx) < 5) return;
+          if (drag.minIdx >= drag.maxIdx) {
+            cleanupDrag();
+            return;
+          }
+          closePopover();
+          const nodes = Array.from(tabsScroll.querySelectorAll('.tab'));
+          const rects = nodes.map((n) => {
+            const r = n.getBoundingClientRect();
+            return { left: r.left, right: r.right, width: r.width, mid: r.left + r.width / 2 };
+          });
+          if (!rects[drag.fromIndex] || !rects[drag.minIdx] || !rects[drag.maxIdx]) {
+            cleanupDrag();
+            return;
+          }
+          const selfRect = rects[drag.fromIndex];
+          drag.active = true;
+          drag.nodes = nodes;
+          drag.rects = rects;
+          drag.step = selfRect.width + 2;
+          drag.minDx = rects[drag.minIdx].left - selfRect.left;
+          drag.maxDx = rects[drag.maxIdx].right - selfRect.right;
+          try {
+            el.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          el.classList.add('dragging');
+          tabsScroll.classList.add('tabs-dragging');
+        }
+
+        const dx = Math.max(drag.minDx, Math.min(drag.maxDx, rawDx));
+        el.style.transform = `translateX(${dx}px)`;
+
+        const dragMid = drag.rects[drag.fromIndex].mid + dx;
+        let newIdx = drag.fromIndex;
+        if (dx > 0) {
+          for (let i = drag.fromIndex + 1; i <= drag.maxIdx; i++) {
+            if (dragMid > drag.rects[i].mid) newIdx = i;
+          }
+        } else if (dx < 0) {
+          for (let i = drag.fromIndex - 1; i >= drag.minIdx; i--) {
+            if (dragMid < drag.rects[i].mid) newIdx = i;
+          }
+        }
+
+        if (newIdx !== drag.targetIndex) {
+          drag.targetIndex = newIdx;
+          applySiblingDisplacements(drag);
+        }
+      });
+
+      el.addEventListener('pointerup', (e) => {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        if (!drag.active) {
+          cleanupDrag();
+          return;
+        }
+        const { tabId, fromIndex, targetIndex } = drag;
+        suppressClickTabId = tabId;
+        setTimeout(() => {
+          if (suppressClickTabId === tabId) suppressClickTabId = null;
+        }, 0);
+
+        tabsScroll.classList.add('tabs-no-transition');
+        cleanupDrag();
+
+        if (targetIndex !== fromIndex) {
+          const moved = state.tabs.splice(fromIndex, 1)[0];
+          if (moved) {
+            state.tabs.splice(targetIndex, 0, moved);
+          }
+          pendingRenderTabs = false;
+          renderTabs();
+          send({ type: 'move_tab', tab_id: tabId, to_index: targetIndex });
+        } else if (pendingRenderTabs) {
+          pendingRenderTabs = false;
+          renderTabs();
+        }
+        requestAnimationFrame(() => {
+          tabsScroll.classList.remove('tabs-no-transition');
+        });
+      });
+
+      el.addEventListener('pointercancel', cancelActiveDrag);
+      el.addEventListener('lostpointercapture', cancelActiveDrag);
+
+      tabsScroll.appendChild(el);
+    });
+  }
+
+  function renderBookmarksBar() {
+    document.body.classList.toggle('has-bm-bar', Boolean(state.bookmarksBarVisible));
+    menuBmBarLabel.textContent = state.bookmarksBarVisible ? 'Ẩn thanh dấu trang' : 'Hiện thanh dấu trang';
+    clearEl(bookmarksBar);
+    if (!state.bookmarksBarVisible) return;
+
+    const groups = new Map();
+    const singles = [];
+    for (const b of state.bookmarks || []) {
+      const f = (b.folder || 'Bookmarks').trim();
+      if (f === 'Bookmarks' || f === 'Bookmarks bar' || f === 'Thanh dấu trang') {
+        singles.push(b);
+      } else {
+        if (!groups.has(f)) groups.set(f, []);
+        groups.get(f).push(b);
+      }
+    }
+
+    for (const [folderName, list] of groups.entries()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bm-item folder';
+      btn.textContent = folderName;
+      btn.addEventListener('click', (e) => {
+        clearEl(folderList);
+        for (const item of list) {
+          const m = document.createElement('button');
+          m.type = 'button';
+          m.className = 'menu-item';
+          m.textContent = item.title || item.url;
+          m.title = item.url;
+          m.addEventListener('click', () => {
+            closePopover();
+            send({ type: 'navigate', input: item.url });
+          });
+          folderList.appendChild(m);
+        }
+        const rect = btn.getBoundingClientRect();
+        setPopover('folder', rect.left);
+      });
+      bookmarksBar.appendChild(btn);
+    }
+
+    for (const b of singles.slice(0, 14)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bm-item';
+      btn.textContent = b.title || b.url;
+      btn.title = b.url;
+      btn.addEventListener('click', () => {
+        closePopover();
+        send({ type: 'navigate', input: b.url });
+      });
+      btn.addEventListener('auxclick', (e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          send({ type: 'open_url_tab', url: b.url });
+        }
+      });
+      bookmarksBar.appendChild(btn);
+    }
+  }
+
+  function renderToolbar() {
+    btnBack.disabled = !state.canBack;
+    btnForward.disabled = !state.canForward;
+
+    if (state.loading) {
+      reloadIcon.innerHTML = '<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>';
+      btnReload.title = 'Dừng tải';
+    } else {
+      reloadIcon.innerHTML = '<path d="M13 8a5 5 0 1 1-1.35-3.43"/><path d="M13 3v3.5H9.5"/>';
+      btnReload.title = 'Tải lại (F5 / Ctrl+R)';
+    }
+
+    if (!state.isEditingUrl) {
+      urlInput.value = state.displayUrl || '';
+    }
+
+    const isSecure = state.displayUrl.startsWith('https://') || state.displayUrl.startsWith('chromerust://');
+    btnSiteInfo.classList.toggle('secure', isSecure);
+
+    const pct = Math.round((state.zoom || 1) * 100);
+    menuZoomPct.textContent = pct + '%';
+    zoomPill.textContent = pct + '%';
+    zoomPill.classList.toggle('visible', pct !== 100);
+
+    btnBookmark.classList.toggle('starred', Boolean(state.bookmarked));
+
+    const showYt = Boolean(state.ytVideoId || state.ytProbing || state.ytInfo);
+    btnYt.classList.toggle('visible', showYt);
+    ytDot.classList.toggle('live', Boolean(state.ytInfo && state.ytInfo.is_live));
+    clearEl(ytBtnLabel);
+    if (state.ytProbing) {
+      ytBtnLabel.textContent = 'Đang quét...';
+    } else if (state.ytInfo && state.ytInfo.button_label) {
+      const span = document.createElement('span');
+      span.className = 'num';
+      span.textContent = state.ytInfo.button_label;
+      ytBtnLabel.appendChild(span);
+    } else {
+      ytBtnLabel.textContent = 'Tải YT';
+    }
+
+    const activeDl = state.downloads.find((d) => d.state === 'downloading');
+    dlDot.classList.toggle('visible', Boolean(activeDl));
+    if (activeDl && activeDl.percent != null) {
+      barProgress.style.width = Math.min(100, activeDl.percent) + '%';
+    } else if (activeDl) {
+      barProgress.style.width = '18%';
+    } else if (state.loading) {
+      barProgress.style.width = '35%';
+    } else {
+      barProgress.style.width = '0%';
+    }
+  }
+
+  function renderSuggestions() {
+    clearEl(suggestPop);
+    if (!state.suggestions.length || !state.isEditingUrl) {
+      hideSuggestions();
+      return;
+    }
+    const r = omniBox.getBoundingClientRect();
+    suggestPop.style.left = r.left + 'px';
+    suggestPop.style.width = r.width + 'px';
+    suggestPop.style.top = (r.bottom + 3) + 'px';
+
+    state.suggestions.forEach((s, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'suggest-row' + (idx === state.suggestIdx ? ' selected' : '');
+      const left = document.createElement('div');
+      left.className = 'suggest-left';
+      const k = document.createElement('span');
+      k.className = 'suggest-kind' + (s.kind === 'bookmark' ? ' bookmark' : '');
+      k.textContent = s.kind === 'bookmark' ? 'DT' : (s.kind === 'history' ? 'LS' : 'TK');
+      const t = document.createElement('span');
+      t.className = 'suggest-title';
+      t.textContent = s.title || s.url;
+      left.appendChild(k);
+      left.appendChild(t);
+      row.appendChild(left);
+      if (s.kind !== 'search') {
+        const u = document.createElement('span');
+        u.className = 'suggest-url';
+        u.textContent = s.url;
+        row.appendChild(u);
+      }
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        state.isEditingUrl = false;
+        hideSuggestions();
+        send({ type: 'navigate', input: s.url });
+        urlInput.blur();
+      });
+      suggestPop.appendChild(row);
+    });
+
+    if (!suggestPop.classList.contains('open')) {
+      suggestPop.classList.add('open');
+      syncOverlayToHost();
+    }
+  }
+
+  function renderSitePopover() {
+    clearEl(siteBody);
+    const host = state.currentHost || hostOf(state.displayUrl);
+    siteHost.textContent = host || 'Trang nội bộ';
+    const isSecure = state.displayUrl.startsWith('https://') || state.displayUrl.startsWith('chromerust://');
+    siteSec.textContent = isSecure ? 'Kết nối bảo mật (HTTPS)' : 'Kết nối không mã hóa (HTTP)';
+
+    if (!host || state.displayUrl.startsWith('chromerust://')) {
+      const r = document.createElement('div');
+      r.className = 'empty-state';
+      r.textContent = 'Trang hệ thống nội bộ của Chrome Rust.';
+      siteBody.appendChild(r);
+      return;
+    }
+
+    const rAd = document.createElement('div');
+    rAd.className = 'site-row';
+    const lAd = document.createElement('span');
+    lAd.textContent = state.siteWhitelisted ? 'Đang bỏ qua chặn quảng cáo' : 'Chặn quảng cáo trên trang này';
+    const bAd = document.createElement('button');
+    bAd.className = 'action-btn' + (state.siteWhitelisted ? '' : ' accent');
+    bAd.textContent = state.siteWhitelisted ? 'Bật lại' : 'Cho phép';
+    bAd.addEventListener('click', () => {
+      send({ type: 'site_toggle_whitelist', host });
+    });
+    rAd.appendChild(lAd);
+    rAd.appendChild(bAd);
+    siteBody.appendChild(rAd);
+
+    const rClr = document.createElement('div');
+    rClr.className = 'site-row';
+    const lClr = document.createElement('span');
+    lClr.textContent = 'Cookie & dữ liệu trang';
+    const bClr = document.createElement('button');
+    bClr.className = 'action-btn danger';
+    bClr.textContent = 'Xóa dữ liệu';
+    bClr.addEventListener('click', () => {
+      send({ type: 'site_clear_data', host });
+      closePopover();
+    });
+    rClr.appendChild(lClr);
+    rClr.appendChild(bClr);
+    siteBody.appendChild(rClr);
+  }
+
+  function renderYtPopover() {
+    clearEl(ytBody);
+    document.querySelectorAll('[data-yt-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ytTab === state.ytTab);
+    });
+    btnYtSort.style.display = state.ytTab === 'video' ? 'inline-block' : 'none';
+    btnYtSort.textContent = state.ytReverse ? 'Cao → Thấp' : 'Thấp → Cao';
+
+    const missingTools = (!state.ytdlpAvailable || !state.ffmpegAvailable);
+    const installing = state.toolInstall && state.toolInstall.state === 'installing';
+    ytToolBanner.classList.toggle('visible', missingTools || installing || (state.toolInstall && state.toolInstall.state === 'error'));
+    if (installing) {
+      ytToolMsg.textContent = state.toolInstall.message || 'Đang cài công cụ...';
+      btnInstallTools.disabled = true;
+      btnInstallTools.textContent = 'Đang cài...';
+      ytToolTrack.style.display = 'block';
+      ytToolFill.style.width = (state.toolInstall.percent != null ? Math.min(100, state.toolInstall.percent) : 15) + '%';
+    } else if (state.toolInstall && state.toolInstall.state === 'error') {
+      ytToolMsg.textContent = state.toolInstall.message || 'Lỗi cài công cụ';
+      btnInstallTools.disabled = false;
+      btnInstallTools.textContent = 'Thử cài lại';
+      ytToolTrack.style.display = 'none';
+    } else {
+      const miss = [];
+      if (!state.ytdlpAvailable) miss.push('yt-dlp');
+      if (!state.ffmpegAvailable) miss.push('ffmpeg');
+      ytToolMsg.textContent = miss.length ? `Thiếu ${miss.join('/')} để lấy 480p–4K` : '';
+      btnInstallTools.disabled = false;
+      btnInstallTools.textContent = 'Cài công cụ tải 4K';
+      ytToolTrack.style.display = 'none';
+    }
+
+    if (state.ytProbing) {
+      ytTitle.textContent = 'Đang phân tích video...';
+      ytSub.textContent = state.ytVideoId ? ('ID: ' + state.ytVideoId) : '';
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = 'Đang lấy danh sách độ phân giải, audio và thumbnail.';
+      ytBody.appendChild(e);
+      return;
+    }
+
+    if (!state.ytInfo) {
+      ytTitle.textContent = 'Chưa nhận diện video';
+      ytSub.textContent = 'Mở video YouTube để chọn chất lượng';
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = 'Tab hiện tại không phải video YouTube.';
+      ytBody.appendChild(e);
+      return;
+    }
+
+    ytTitle.textContent = state.ytInfo.title || ('video_' + state.ytInfo.video_id);
+    clearEl(ytSub);
+    if (state.ytInfo.is_live) {
+      const lv = document.createElement('span');
+      lv.className = 'live-pill';
+      lv.textContent = 'LIVE';
+      ytSub.appendChild(lv);
+    }
+    const subParts = [];
+    if (state.ytInfo.author) subParts.push(state.ytInfo.author);
+    const dur = fmtDuration(state.ytInfo.duration_secs);
+    if (dur) subParts.push(dur);
+    if (state.ytInfo.source) subParts.push(state.ytInfo.source);
+    ytSub.appendChild(document.createTextNode(subParts.join(' - ') || state.ytInfo.video_id));
+
+    if (state.ytTab === 'video') {
+      let vids = (state.ytInfo.video_streams || []).slice();
+      if (state.ytReverse) vids.reverse();
+      if (!vids.length) {
+        const e = document.createElement('div');
+        e.className = 'empty-state';
+        e.textContent = 'Chưa lấy được luồng video. Cài yt-dlp/ffmpeg để tải đầy đủ 144p–4K.';
+        ytBody.appendChild(e);
+      } else {
+        for (const v of vids) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'stream-row' + (v.is_lightest || v.is_4k ? ' highlight' : '');
+          const left = document.createElement('div');
+          left.className = 'stream-left';
+          const lbl = document.createElement('span');
+          lbl.className = 'num';
+          lbl.textContent = v.quality_label;
+          left.appendChild(lbl);
+
+          const meta = document.createElement('span');
+          meta.className = 'stream-sub';
+          meta.textContent = `${v.vcodec} · ${v.ext.toUpperCase()}`;
+          left.appendChild(meta);
+
+          if (v.is_lightest) {
+            const tag = document.createElement('span');
+            tag.className = 'stream-tag';
+            tag.textContent = 'NHẸ NHẤT';
+            left.appendChild(tag);
+          } else if (v.is_4k) {
+            const tag = document.createElement('span');
+            tag.className = 'stream-tag';
+            tag.textContent = '4K';
+            left.appendChild(tag);
+          }
+
+          const sz = document.createElement('span');
+          sz.className = 'stream-size';
+          sz.textContent = v.size_label;
+          row.appendChild(left);
+          row.appendChild(sz);
+          row.addEventListener('click', () => {
+            send({ type: 'yt_download_video', stream_id: v.id });
+            setPopover('dl');
+          });
+          ytBody.appendChild(row);
+        }
+      }
+    } else if (state.ytTab === 'audio') {
+      const auds = state.ytInfo.audio_streams || [];
+      if (!auds.length) {
+        const e = document.createElement('div');
+        e.className = 'empty-state';
+        e.textContent = 'Không tìm thấy luồng âm thanh.';
+        ytBody.appendChild(e);
+      } else {
+        for (const a of auds) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'stream-row';
+          const left = document.createElement('div');
+          left.className = 'stream-left';
+          const lbl = document.createElement('span');
+          lbl.textContent = a.label;
+          left.appendChild(lbl);
+          const sz = document.createElement('span');
+          sz.className = 'stream-size';
+          sz.textContent = a.size_label;
+          row.appendChild(left);
+          row.appendChild(sz);
+          row.addEventListener('click', () => {
+            send({ type: 'yt_download_audio', stream_id: a.id });
+            setPopover('dl');
+          });
+          ytBody.appendChild(row);
+        }
+      }
+    } else {
+      const th = state.ytInfo.thumbnail;
+      if (!th || !th.url) {
+        const e = document.createElement('div');
+        e.className = 'empty-state';
+        e.textContent = 'Không tìm thấy thumbnail hợp lệ.';
+        ytBody.appendChild(e);
+      } else {
+        const box = document.createElement('div');
+        box.className = 'thumb-box';
+        const img = document.createElement('img');
+        img.className = 'thumb-preview';
+        img.src = th.url;
+        img.alt = 'Thumbnail';
+        box.appendChild(img);
+
+        const meta = document.createElement('div');
+        meta.className = 'thumb-meta';
+        const dims = document.createElement('span');
+        dims.className = 'num';
+        dims.textContent = th.quality_label || 'HD';
+        const sz = document.createElement('span');
+        sz.className = 'num';
+        sz.textContent = th.size_bytes ? fmtBytes(th.size_bytes) : 'JPG';
+        meta.appendChild(dims);
+        meta.appendChild(sz);
+        box.appendChild(meta);
+
+        const acts = document.createElement('div');
+        acts.className = 'thumb-actions';
+        const bJpg = document.createElement('button');
+        bJpg.type = 'button';
+        bJpg.className = 'action-btn accent';
+        bJpg.style.flex = '1';
+        bJpg.style.justifyContent = 'center';
+        bJpg.textContent = 'Tải ảnh gốc (.jpg)';
+        bJpg.addEventListener('click', () => {
+          send({ type: 'yt_download_thumbnail', as_png: false });
+          setPopover('dl');
+        });
+        const bPng = document.createElement('button');
+        bPng.type = 'button';
+        bPng.className = 'action-btn';
+        bPng.textContent = 'Tải PNG';
+        bPng.addEventListener('click', () => {
+          send({ type: 'yt_download_thumbnail', as_png: true });
+          setPopover('dl');
+        });
+        acts.appendChild(bJpg);
+        acts.appendChild(bPng);
+        box.appendChild(acts);
+        ytBody.appendChild(box);
+      }
+    }
+
+    if (state.ytInfo.note) {
+      const note = document.createElement('div');
+      note.className = 'note';
+      note.textContent = state.ytInfo.note;
+      ytBody.appendChild(note);
+    }
+  }
+
+  function renderDownloads() {
+    clearEl(dlBody);
+    document.querySelectorAll('[data-dl-filter]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.dlFilter === state.dlFilter);
+    });
+
+    const filtered = state.downloads.filter((d) => {
+      if (state.dlFilter === 'all') return true;
+      if (state.dlFilter === 'video') return d.kind === 'video' || d.kind === 'yt';
+      return d.kind === state.dlFilter;
+    });
+
+    if (!filtered.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = 'Chưa có lượt tải xuống nào.';
+      dlBody.appendChild(e);
+      return;
+    }
+
+    for (const d of filtered.slice(0, 15)) {
+      const row = document.createElement('div');
+      row.className = 'dl-row';
+
+      const top = document.createElement('div');
+      top.className = 'dl-row-top';
+      const badge = document.createElement('span');
+      const isMedia = d.kind === 'video' || d.kind === 'audio' || d.kind === 'thumbnail' || d.kind === 'yt';
+      badge.className = 'kind-tag' + (isMedia ? ' yt' : '');
+      badge.textContent = d.kind === 'yt' ? 'VID' : d.kind.slice(0, 3).toUpperCase();
+      const name = document.createElement('span');
+      name.className = 'dl-row-name';
+      name.textContent = d.filename || 'download';
+      name.title = d.path || d.filename || '';
+      top.appendChild(badge);
+      top.appendChild(name);
+      row.appendChild(top);
+
+      const meta = document.createElement('div');
+      meta.className = 'dl-row-meta';
+      const st = document.createElement('span');
+      if (d.state === 'downloading') st.textContent = d.message || 'Đang tải...';
+      else if (d.state === 'paused') st.textContent = 'Đã tạm dừng';
+      else if (d.state === 'done') st.textContent = 'Hoàn tất';
+      else if (d.state === 'cancelled') st.textContent = 'Đã hủy';
+      else {
+        st.textContent = d.message || 'Lỗi';
+        st.style.color = 'var(--danger)';
+      }
+
+      const nums = document.createElement('span');
+      nums.className = 'num';
+      const parts = [];
+      if (d.state === 'downloading' || d.state === 'paused') {
+        if (d.percent != null) parts.push(Math.round(d.percent) + '%');
+        if (d.total_bytes) parts.push(fmtBytes(d.downloaded_bytes) + '/' + fmtBytes(d.total_bytes));
+        else if (d.downloaded_bytes) parts.push(fmtBytes(d.downloaded_bytes));
+        const sp = fmtSpeed(d.speed_bps);
+        if (sp) parts.push(sp);
+        if (d.eta) parts.push('ETA ' + d.eta);
+      } else if (d.size_bytes || d.downloaded_bytes) {
+        parts.push(fmtBytes(d.size_bytes || d.downloaded_bytes));
+      }
+      nums.textContent = parts.join(' ');
+      meta.appendChild(st);
+      meta.appendChild(nums);
+      row.appendChild(meta);
+
+      if (d.state === 'downloading' || d.state === 'paused') {
+        const track = document.createElement('div');
+        track.className = 'track';
+        const fill = document.createElement('div');
+        fill.className = 'track-fill';
+        fill.style.width = (d.percent != null ? Math.min(100, d.percent) : 15) + '%';
+        track.appendChild(fill);
+        row.appendChild(track);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'dl-row-actions';
+      if (d.state === 'downloading') {
+        if (d.can_pause) {
+          const p = document.createElement('button');
+          p.className = 'action-btn';
+          p.textContent = 'Tạm dừng';
+          p.addEventListener('click', () => send({ type: 'pause_download', id: d.id }));
+          actions.appendChild(p);
+        }
+        const c = document.createElement('button');
+        c.className = 'action-btn danger';
+        c.textContent = 'Hủy';
+        c.addEventListener('click', () => send({ type: 'cancel_download', id: d.id }));
+        actions.appendChild(c);
+      } else if (d.state === 'paused') {
+        const r = document.createElement('button');
+        r.className = 'action-btn accent';
+        r.textContent = 'Tiếp tục';
+        r.addEventListener('click', () => send({ type: 'resume_download', id: d.id }));
+        const c = document.createElement('button');
+        c.className = 'action-btn danger';
+        c.textContent = 'Hủy';
+        c.addEventListener('click', () => send({ type: 'cancel_download', id: d.id }));
+        actions.appendChild(r);
+        actions.appendChild(c);
+      } else if (d.state === 'done' && d.path) {
+        const o = document.createElement('button');
+        o.className = 'action-btn';
+        o.textContent = 'Mở tệp';
+        o.addEventListener('click', () => send({ type: 'open_file', path: d.path }));
+        const rv = document.createElement('button');
+        rv.className = 'action-btn';
+        rv.textContent = 'Thư mục';
+        rv.addEventListener('click', () => send({ type: 'reveal_file', path: d.path }));
+        actions.appendChild(o);
+        actions.appendChild(rv);
+      } else if ((d.state === 'error' || d.state === 'cancelled') && d.can_retry) {
+        const rt = document.createElement('button');
+        rt.className = 'action-btn accent';
+        rt.textContent = 'Thử lại';
+        rt.addEventListener('click', () => send({ type: 'retry_download', id: d.id }));
+        actions.appendChild(rt);
+      }
+      if (actions.children.length > 0) row.appendChild(actions);
+
+      dlBody.appendChild(row);
+    }
+  }
+
+  window.__focusUrl = () => {
+    urlInput.focus();
+    urlInput.select();
+  };
+
+  window.__openFind = () => setFindOpen(true);
+
+  window.__openYt = () => {
+    if (state.popover !== 'yt') setPopover('yt');
+  };
+
+  window.__closeOverlays = () => {
+    const hadAny = Boolean(state.popover || state.findOpen || suggestPop.classList.contains('open'));
+    closePopover();
+    if (state.findOpen) setFindOpen(false);
+    return hadAny;
+  };
+
+  window.__onHost = (msg) => {
+    if (!msg || !msg.type) return;
+    switch (msg.type) {
+      case 'state':
+        state.incognito = Boolean(msg.incognito);
+        state.tabs = msg.tabs || [];
+        state.activeTabId = msg.active_tab_id;
+        state.canBack = Boolean(msg.can_back);
+        state.canForward = Boolean(msg.can_forward);
+        state.loading = Boolean(msg.loading);
+        state.displayUrl = msg.display_url || '';
+        state.currentHost = msg.current_host || '';
+        state.bookmarked = Boolean(msg.bookmarked);
+        state.bookmarksBarVisible = msg.bookmarks_bar_visible !== false;
+        state.bookmarks = msg.bookmarks || [];
+        state.adblockEnabled = Boolean(msg.adblock_enabled);
+        state.siteWhitelisted = Boolean(msg.site_whitelisted);
+        state.ytdlpAvailable = Boolean(msg.ytdlp_available);
+        state.ffmpegAvailable = Boolean(msg.ffmpeg_available);
+        state.zoom = msg.zoom || 1.0;
+        state.ytVideoId = msg.yt_video_id || null;
+        state.ytProbing = Boolean(msg.yt_probing);
+        state.ytInfo = msg.yt_info || null;
+        renderTabs();
+        renderBookmarksBar();
+        renderToolbar();
+        if (state.popover === 'yt') renderYtPopover();
+        if (state.popover === 'site') renderSitePopover();
+        break;
+      case 'downloads':
+        state.downloads = msg.items || [];
+        renderToolbar();
+        if (state.popover === 'dl') renderDownloads();
+        break;
+      case 'suggestions':
+        state.suggestions = msg.items || [];
+        state.suggestIdx = -1;
+        renderSuggestions();
+        break;
+      case 'tool_install':
+        state.toolInstall = msg.progress || null;
+        if (state.toolInstall && state.toolInstall.state === 'done') {
+          state.ytdlpAvailable = Boolean(state.toolInstall.ytdlp_path);
+          state.ffmpegAvailable = Boolean(state.toolInstall.ffmpeg_path);
+        }
+        if (state.popover === 'yt') renderYtPopover();
+        break;
+      case 'find_result':
+        if (msg.match_count > 0 && msg.active_index >= 0) {
+          findCount.textContent = (msg.active_index + 1) + '/' + msg.match_count;
+        } else {
+          findCount.textContent = '0/' + (msg.match_count || 0);
+        }
+        break;
+      case 'force_close_popovers':
+        closePopover();
+        break;
+      case 'open_downloads_pop':
+        if (state.popover !== 'dl') setPopover('dl');
+        break;
+      case 'open_yt_pop':
+        if (state.popover !== 'yt') setPopover('yt');
+        break;
+    }
+  };
+
+  btnNewTab.addEventListener('click', () => send({ type: 'new_tab' }));
+  btnBack.addEventListener('click', () => send({ type: 'back' }));
+  btnForward.addEventListener('click', () => send({ type: 'forward' }));
+  btnReload.addEventListener('click', () => send({ type: state.loading ? 'stop' : 'reload' }));
+  btnSiteInfo.addEventListener('click', () => setPopover('site'));
+  zoomPill.addEventListener('click', () => send({ type: 'zoom_reset' }));
+  btnBookmark.addEventListener('click', () => send({ type: 'toggle_bookmark' }));
+  btnYt.addEventListener('click', () => setPopover('yt'));
+  btnDownloads.addEventListener('click', () => setPopover('dl'));
+  btnMenu.addEventListener('click', () => setPopover('menu'));
+  backdrop.addEventListener('click', closePopover);
+  document.querySelectorAll('[data-close-pop]').forEach((b) => b.addEventListener('click', closePopover));
+
+  document.querySelectorAll('[data-yt-tab]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.ytTab = b.dataset.ytTab;
+      renderYtPopover();
+    });
+  });
+  btnYtSort.addEventListener('click', () => {
+    state.ytReverse = !state.ytReverse;
+    renderYtPopover();
+  });
+  btnInstallTools.addEventListener('click', () => {
+    send({ type: 'install_yt_tools' });
+  });
+
+  document.querySelectorAll('[data-dl-filter]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.dlFilter = b.dataset.dlFilter;
+      renderDownloads();
+    });
+  });
+
+  btnOpenDlFolder.addEventListener('click', () => {
+    closePopover();
+    send({ type: 'open_download_dir' });
+  });
+  btnAllDownloads.addEventListener('click', () => {
+    closePopover();
+    send({ type: 'navigate', input: 'chromerust://downloads' });
+  });
+
+  document.querySelectorAll('[data-menu]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const action = el.dataset.menu;
+      if (!action.startsWith('zoom_')) closePopover();
+      send({ type: 'menu_action', action });
+    });
+  });
+
+  urlInput.addEventListener('focus', () => {
+    state.isEditingUrl = true;
+    urlInput.select();
+  });
+  urlInput.addEventListener('blur', () => {
+    state.isEditingUrl = false;
+    urlInput.value = state.displayUrl || '';
+    setTimeout(hideSuggestions, 120);
+  });
+  urlInput.addEventListener('input', () => {
+    clearTimeout(suggestTimer);
+    const q = urlInput.value.trim();
+    if (!q) {
+      hideSuggestions();
+      return;
+    }
+    suggestTimer = setTimeout(() => {
+      send({ type: 'omnibox_suggest', query: q });
+    }, 100);
+  });
+  urlInput.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' && state.suggestions.length) {
+      e.preventDefault();
+      state.suggestIdx = (state.suggestIdx + 1) % state.suggestions.length;
+      renderSuggestions();
+    } else if (e.key === 'ArrowUp' && state.suggestions.length) {
+      e.preventDefault();
+      state.suggestIdx = (state.suggestIdx - 1 + state.suggestions.length) % state.suggestions.length;
+      renderSuggestions();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = (state.suggestIdx >= 0 && state.suggestions[state.suggestIdx])
+        ? state.suggestions[state.suggestIdx].url
+        : urlInput.value;
+      state.isEditingUrl = false;
+      hideSuggestions();
+      closePopover();
+      send({ type: 'navigate', input: target });
+      urlInput.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      state.isEditingUrl = false;
+      hideSuggestions();
+      urlInput.blur();
+      send({ type: 'focus_content' });
+    }
+  });
+
+  findInput.addEventListener('input', () => {
+    send({ type: 'find_start', term: findInput.value });
+  });
+  findInput.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      send({ type: e.shiftKey ? 'find_prev' : 'find_next', term: findInput.value });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setFindOpen(false);
+    }
+  });
+  btnFindPrev.addEventListener('click', () => send({ type: 'find_prev', term: findInput.value }));
+  btnFindNext.addEventListener('click', () => send({ type: 'find_next', term: findInput.value }));
+  btnFindClose.addEventListener('click', () => setFindOpen(false));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const k = e.key.toLowerCase();
+    if (e.key === 'F5') { e.preventDefault(); send({ type: e.ctrlKey ? 'hard_reload' : 'reload' }); }
+    else if (e.key === 'F11') { e.preventDefault(); send({ type: 'menu_action', action: 'toggle_fullscreen' }); }
+    else if (e.key === 'F12') { e.preventDefault(); send({ type: 'menu_action', action: 'open_devtools' }); }
+    else if (e.altKey && !e.ctrlKey && e.key === 'ArrowLeft') { e.preventDefault(); send({ type: 'back' }); }
+    else if (e.altKey && !e.ctrlKey && e.key === 'ArrowRight') { e.preventDefault(); send({ type: 'forward' }); }
+    else if (e.altKey && !e.ctrlKey && k === 'd') { e.preventDefault(); window.__focusUrl(); }
+    else if (e.ctrlKey && !e.altKey && k === 'l') { e.preventDefault(); window.__focusUrl(); }
+    else if (e.ctrlKey && !e.altKey && k === 't') { e.preventDefault(); send({ type: e.shiftKey ? 'reopen_tab' : 'new_tab' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'w') { e.preventDefault(); send({ type: 'close_active_tab' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'r') { e.preventDefault(); send({ type: e.shiftKey ? 'hard_reload' : 'reload' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'd') { e.preventDefault(); send({ type: 'toggle_bookmark' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'h') { e.preventDefault(); send({ type: 'menu_action', action: 'open_history' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'j') { e.preventDefault(); send({ type: 'menu_action', action: 'open_downloads' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'f') { e.preventDefault(); setFindOpen(true); }
+    else if (e.ctrlKey && !e.altKey && k === 'p') { e.preventDefault(); send({ type: 'menu_action', action: 'print_page' }); }
+    else if (e.ctrlKey && !e.altKey && k === 's') { e.preventDefault(); send({ type: 'menu_action', action: 'save_page' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'u') { e.preventDefault(); send({ type: 'menu_action', action: 'view_source' }); }
+    else if (e.ctrlKey && !e.altKey && k === 'n') { e.preventDefault(); send({ type: 'menu_action', action: e.shiftKey ? 'new_incognito' : 'new_window' }); }
+    else if (e.ctrlKey && e.shiftKey && k === 'o') { e.preventDefault(); send({ type: 'menu_action', action: 'open_bookmarks' }); }
+    else if (e.ctrlKey && e.shiftKey && k === 'b') { e.preventDefault(); send({ type: 'menu_action', action: 'toggle_bookmarks_bar' }); }
+    else if (e.ctrlKey && e.shiftKey && k === 'i') { e.preventDefault(); send({ type: 'menu_action', action: 'open_devtools' }); }
+    else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); send({ type: e.shiftKey ? 'prev_tab' : 'next_tab' }); }
+    else if (e.ctrlKey && !e.altKey && (e.key === '=' || e.key === '+')) { e.preventDefault(); send({ type: 'menu_action', action: 'zoom_in' }); }
+    else if (e.ctrlKey && !e.altKey && e.key === '-') { e.preventDefault(); send({ type: 'menu_action', action: 'zoom_out' }); }
+    else if (e.ctrlKey && !e.altKey && e.key === '0') { e.preventDefault(); send({ type: 'zoom_reset' }); }
+    else if (e.key === 'Escape') {
+      if (drag && drag.active) { e.preventDefault(); cancelActiveDrag(); }
+      else if (state.popover || suggestPop.classList.contains('open')) { e.preventDefault(); closePopover(); }
+      else if (state.findOpen) { e.preventDefault(); setFindOpen(false); }
+    }
+  });
+
+  renderTabs();
+  renderBookmarksBar();
+  renderToolbar();
+})();
+</script>
+</body>
+</html>

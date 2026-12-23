@@ -1260,7 +1260,25 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             0
         }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if GetCapture() == hw {
+                ReleaseCapture();
+            }
+            ST.with_borrow_mut(|slot| {
+                if let Some(s) = slot.as_mut() {
+                    s.drag = None;
+                    s.active_stroke = None;
+                    s.top_pressed = false;
+                    s.sel_pressed = false;
+                }
+            });
+            InvalidateRect(hw, null(), 0);
+            0
+        }
         WM_DESTROY => {
+            if GetCapture() == hw {
+                ReleaseCapture();
+            }
             KillTimer(hw, ANIM_TIMER);
             PostQuitMessage(0);
             0

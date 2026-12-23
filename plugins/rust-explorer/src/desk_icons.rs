@@ -152,7 +152,13 @@ pub(crate) unsafe fn ensure_cached(idx: i32, px: i32) -> *mut GpBitmap {
     let hit = get_cached(idx, px);
     if !hit.is_null() || idx < 0 { return hit; }
     let Some((_buf, gp)) = build_scaled(idx, px) else { return ptr::null_mut() };
-    CACHE.with_borrow_mut(|m| { m.insert(idx, CachedIcon { px, gp, _buf }); });
+    CACHE.with_borrow_mut(|m| {
+        if m.len() >= 96 {
+            m.clear();
+            m.shrink_to_fit();
+        }
+        m.insert(idx, CachedIcon { px, gp, _buf });
+    });
     gp
 }
 

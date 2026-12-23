@@ -357,6 +357,25 @@ unsafe fn step(h: HWND) {
         ShowWindow(h, SW_HIDE);
         KillTimer(h, T_ANIM);
         KillTimer(h, T_CARET);
+        st(|s| {
+            s.results.clear();
+            s.results.shrink_to_fit();
+            s.programs.clear();
+            s.programs.shrink_to_fit();
+            if s.icons.len() > 64 {
+                for (_, i) in s.icons.drain() {
+                    if i != 0 {
+                        DestroyIcon(i as _);
+                    }
+                }
+                s.icons.shrink_to_fit();
+            }
+        });
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetProcessWorkingSetSize(h: HANDLE, min: usize, max: usize) -> i32;
+        }
+        let _ = SetProcessWorkingSetSize(windows_sys::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX);
     } else if !moving {
         KillTimer(h, T_ANIM);
     }
@@ -1262,7 +1281,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_PROGRAMS => {
-            let names = PROGRAMS.lock().unwrap().take();
+            let names = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(names) = names {
                 let update = st(|s| {
                     s.programs = names;
@@ -1274,7 +1293,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_RESULTS => {
-            let a = ANSWER.lock().unwrap().take();
+            let a = ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
             // drop answers to queries the user has typed past, or that arrive after the card closed
             if let Some((seq, res)) = a {
                 if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none()) {
@@ -1300,7 +1319,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if r != 0 { r } else { DefWindowProcW(h, m, wp, lp) }
         }
         WM_ICONS => {
-            let done = std::mem::take(&mut *ICONS_DONE.lock().unwrap());
+            let done = std::mem::take(&mut *ICONS_DONE.lock().unwrap_or_else(|e| e.into_inner()));
             st(|s| {
                 for (p, i) in done {
                     if let Some(old) = s.icons.insert(p, i).filter(|o| *o != 0 && *o != i) {
@@ -1317,6 +1336,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_DESTROY => {
+            mods_rt::shutdown();
             PostQuitMessage(0);
             0
         }
@@ -2137,7 +2157,7 @@ unsafe fn ime_request(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 unsafe fn ensure_icons(h: HWND) {
     st(|s| {
-        if s.icons.len() > 300 {
+        if s.icons.len() > 64 {
             for (_, i) in s.icons.drain() {
                 if i != 0 {
                     DestroyIcon(i as _);
@@ -2175,7 +2195,7 @@ unsafe fn ensure_icons(h: HWND) {
                     SHGetFileInfoW(path.as_ptr(), 0x80, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
                 }
             }
-            ICONS_DONE.lock().unwrap().push((p, fi.hIcon as isize));
+            ICONS_DONE.lock().unwrap_or_else(|e| e.into_inner()).push((p, fi.hIcon as isize));
             PostMessageW(hw as HWND, WM_ICONS, 0, 0); // each icon shows as soon as it is ready
         }
     });

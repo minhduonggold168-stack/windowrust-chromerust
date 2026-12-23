@@ -323,7 +323,7 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_NCDESTROY => {
-            WINDOWS.lock().unwrap().retain(|&p| p != hw as usize);
+            WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&p| p != hw as usize);
             let ptr = SetWindowLongPtrW(hw, GWLP_USERDATA, 0) as *mut PinState;
             if !ptr.is_null() {
                 let st = Box::from_raw(ptr);

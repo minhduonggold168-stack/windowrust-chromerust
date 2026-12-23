@@ -191,6 +191,7 @@ pub struct App {
     pub search_rect: Cell<R>,
     pub run_rect: Cell<R>,
     pub last_tick: Cell<Instant>,
+    pub was_hidden: Cell<bool>,
 }
 
 fn layout_log_path() -> Option<&'static std::ffi::OsString> {
@@ -1090,8 +1091,19 @@ impl App {
             self.tray.show(&msg, Some(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器", es: "Administrador de tareas", de: "Task-Manager", fr: "Gestionnaire des tâches", tr: "Görev Yöneticisi", tw: "工作管理員", uk: "Диспетчер завдань")), None, None);
         }
         if self.hidden() {
+            if !self.was_hidden.replace(true) {
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn SetProcessWorkingSetSize(h: *mut std::ffi::c_void, min: usize, max: usize) -> i32;
+                    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+                }
+                unsafe {
+                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
+            }
             return; // the table, the page lists and the repaint wait until the window is shown
         }
+        self.was_hidden.set(false);
         {
             let page = self.ui.borrow().page;
             let mut d = self.data.borrow_mut();

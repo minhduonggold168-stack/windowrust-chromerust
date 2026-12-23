@@ -31,7 +31,9 @@ mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
 mod file_manager;
 mod mac; // the macOS style's dock
-mod liquid; // its Liquid Glass, drawn by rust-glass
+mod dock_anim; // macOS Dock spring motion, magnification, hit test & dock.json config
+mod ram_guard; // read-only RAM monitor + Top 5 popover with manual soft-close
+mod liquid; // its Liquid Glass, drawn by rust-glass (or fast native frosted glass)
 mod fade; // the glass going over from one look to the next, pure
 mod quick;
 mod tray;
@@ -198,6 +200,7 @@ const TAPP: i32 = -1000;
 const SHOWDESK: i32 = -13; // the thin strip right of the clock: show desktop (#87)
 const GEAR: i32 = -12; // the gear at the left end: the bar's settings window
 const TOOLS: i32 = -41; // Win7: the dropdown that holds Search, Task View, Recycle Bin and the gear
+const RAM_CHIP: i32 = -42; // clickable RAM XX% widget opening the Top-5 read-only popover
 pub(crate) fn winrust_settings() -> Option<PathBuf> {
     std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rust-settings\rust-settings.exe")).filter(|p| p.is_file())
 }
@@ -228,6 +231,7 @@ const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 
 const WIN_TAB: u32 = WM_APP + 90; // posted by the keyboard hook: Win+Tab without Explorer (#1424)
 const ALT_UP: u32 = WM_APP + 12; // posted by the keyboard hook: Alt released while switching (wp 1 = Esc: cancel)
 static SWITCHING: AtomicBool = AtomicBool::new(false); // Alt+Tab switcher open (the hook thread reads it)
+static SW_VISIBLE: AtomicBool = AtomicBool::new(false); // true only while SWWND is actually shown on screen
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static DESK_HIDE: AtomicBool = AtomicBool::new(false); // the desktop in front and the pointer away from the bar for 2 s
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
@@ -692,6 +696,13 @@ unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Option<ToggleP
         // WinRust Settings, as asked (#852); the bar's own settings are on right-click. Without it: the bar's.
         TOOLS if left => fly::toggle_click(fly::Kind::Tools),
         TOOLS => {}
+        RAM_CHIP if left => {
+            let bar = BAR.load(Relaxed) as HWND;
+            let mut wr: RECT = zeroed();
+            GetWindowRect(bar, &mut wr);
+            let cx = tip_cx(&bar_layout(bar), RAM_CHIP);
+            ram_guard::toggle_popover(cx, wr.top);
+        }
         GEAR => match winrust_settings().map(|exe| i18n::launch::program(&exe.to_string_lossy())) {
             Some(true) => {}
             _ => bar_settings(),
@@ -859,6 +870,7 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         SHOWDESK => l.clock.1 + sc(3),
         POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         CPU_METER => l.wid.0 + widgets::meter_width() / 2,
+        RAM_CHIP => widgets::ram_cx(l.wid.0),
         LANG => l.sys.0 + sc(lang_slot()) / 2,
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) / 2,
         VOL_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) / 2,
@@ -1016,6 +1028,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
+        WM_NCHITTEST if mac_dock() => {
+            let mut pt = POINT { x: (lp & 0xffff) as i16 as i32, y: ((lp >> 16) & 0xffff) as i16 as i32 };
+            ScreenToClient(hwnd, &mut pt);
+            let mut cr: RECT = zeroed();
+            GetClientRect(hwnd, &mut cr);
+            let rad = mac::radius(cr.bottom) as f32;
+            let hit = dock_anim::last_hit_test(pt.x as f32, pt.y as f32);
+            if hit == Some(dock_anim::DockHit::Outside)
+                || (hit == Some(dock_anim::DockHit::Pill) && dock_anim::last_pill_hit_rounded(pt.x as f32, pt.y as f32, rad) == Some(false))
+            {
+                return HTTRANSPARENT as LRESULT;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_TIMER if wp == 41 => mac::width_step(hwnd),
         WM_TIMER if wp == 43 => {
             KillTimer(hwnd, 43);
@@ -1118,6 +1144,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         LANG_READY => lang_ready(hwnd),
         WM_TIMER if wp == 9 => _ = InvalidateRect(hwnd, null(), 0), // the next charging bar
         WM_TIMER if wp == 4 => {
+            if mac_dock() {
+                dock_anim::step();
+            }
             InvalidateRect(hwnd, null(), 0);
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
@@ -1151,7 +1180,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
         ALT_UP => alt_done(wp == 1),
         TOAST => {
-            let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap().drain(..).collect();
+            let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
             if let Some(n) = fresh.last() {
                 island::note(&n.app, &n.text);
             }
@@ -1239,6 +1268,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEMOVE => {
             let x = (lp & 0xffff) as i16 as i32;
             let y = (lp >> 16) as i16 as i32;
+            if mac_dock() {
+                dock_anim::on_cursor_move(x as f32, y as f32);
+                if !dock_anim::is_settled() {
+                    SetTimer(hwnd, 4, dock_frame_ms(), None);
+                }
+            }
             let dragging = BUTTON_DRAG.with_borrow(|d| d.as_ref().is_some_and(|d| d.moved));
             let h = if dragging { NONE } else { hit(hwnd, x, y) };
             let moving = BUTTON_DRAG.with_borrow_mut(|d| d.as_mut()?.track(x, y, || button_key(h)));
@@ -1270,6 +1305,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_MOUSELEAVE => {
+            if mac_dock() {
+                dock_anim::on_cursor_leave();
+                if !dock_anim::is_settled() {
+                    SetTimer(hwnd, 4, dock_frame_ms(), None);
+                }
+            }
             tray::hover::leave(hwnd);
             hide_tip(hwnd);
             KillTimer(hwnd, 42); // (not the previews: they are above the dock, and the pointer leaves it to reach them)
@@ -1295,6 +1336,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let toggle = TogglePress::begin(hwnd, h);
             if msg == WM_LBUTTONDOWN {
                 if let Some(button) = button_key(h) {
+                    if mac_dock() && h >= 1 {
+                        dock_anim::with_state(|s| s.press_down((h - 1) as usize, x as f32));
+                    }
                     let grab = if vert() { 0 } else { (x - bar_layout(hwnd).btn_pos(h)).clamp(0, bar_layout(hwnd).bw) };
                     BUTTON_DRAG.set(Some(ButtonDrag { button, press: toggle, new_instance: shift_click(msg, wp), start_x: x, start_y: y, moved: false, grab, cur_x: x }));
                     SetCapture(hwnd);
@@ -1340,6 +1384,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let drag = BUTTON_DRAG.take();
             if let Some(drag) = drag {
                 ReleaseCapture();
+                if mac_dock() {
+                    dock_anim::cancel_drag();
+                }
                 let target = hit(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
                 if drag.moved {
                     if !arrange::locked() { // "Lock the taskbar" stops the buttons from being dragged into a new order
@@ -1352,7 +1399,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(hwnd, null(), 0);
             }
         }
-        WM_CAPTURECHANGED => { TRAY_DRAG.take(); if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); } }
+        WM_CANCELMODE => {
+            if GetCapture() == hwnd { ReleaseCapture(); }
+            if mac_dock() { dock_anim::cancel_drag(); }
+            TRAY_DRAG.take();
+            if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); }
+        }
+        WM_CAPTURECHANGED => {
+            if mac_dock() { dock_anim::cancel_drag(); }
+            TRAY_DRAG.take();
+            if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); }
+        }
+        WM_KILLFOCUS => {
+            if GetCapture() == hwnd { ReleaseCapture(); }
+            if mac_dock() { dock_anim::cancel_drag(); }
+        }
+        WM_KEYDOWN if wp == VK_ESCAPE as usize => {
+            if GetCapture() == hwnd { ReleaseCapture(); }
+            if mac_dock() { dock_anim::cancel_drag(); }
+        }
+        WM_ACTIVATEAPP if wp == 0 => {
+            run::reset_hook_state();
+        }
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
                 fs_update(hwnd);
@@ -1395,6 +1463,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }
         WM_DESTROY => {
+            drag_watch(false);
+            run::reset_hook_state();
+            if mac_dock() { dock_anim::cancel_drag(); }
+            if GetCapture() == hwnd { ReleaseCapture(); }
             lang::stop();
             drop_target::uninstall(hwnd);
             let mut ab: APPBARDATA = zeroed();
@@ -1414,6 +1486,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
+}
+
+pub(crate) unsafe fn dock_frame_ms() -> u32 {
+    static MS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let mut dm: DEVMODEW = zeroed();
+        dm.dmSize = size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut dm) != 0 && dm.dmDisplayFrequency >= 110 {
+            8 // 120Hz+ panels
+        } else {
+            16 // 60Hz fallback
+        }
+    })
 }
 
 unsafe fn init_dpi_awareness() {
@@ -1679,9 +1764,17 @@ fn main() {
         }
         snip::watch_external_capture();
         thread::spawn(|| {
+            struct HookGuard(windows_sys::Win32::UI::WindowsAndMessaging::HHOOK);
+            impl Drop for HookGuard {
+                fn drop(&mut self) {
+                    if !self.0.is_null() {
+                        unsafe { UnhookWindowsHookEx(self.0); }
+                    }
+                }
+            }
             // every key waits for this thread: a game using all cores must not delay it (#308)
             windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 15); // THREAD_PRIORITY_TIME_CRITICAL
-            let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
+            let mut hook = HookGuard(SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0));
             // Windows silently drops a low-level hook that once answers too slowly (busy boot), leaving Win+R, Start and
             // Alt+Tab dead with no explorer to fall back on: set it again now and then. Callbacks run only inside
             // GetMessageW on this thread, so swapping here never delivers a key twice.
@@ -1692,10 +1785,10 @@ fn main() {
                     if !REMOTE_FG.load(Relaxed) {
                         let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
                         if !new.is_null() {
-                            if !hook.is_null() {
-                                UnhookWindowsHookEx(hook);
+                            if !hook.0.is_null() {
+                                UnhookWindowsHookEx(hook.0);
                             }
-                            hook = new;
+                            hook.0 = new;
                         }
                     }
                 }
