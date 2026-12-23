@@ -87,7 +87,7 @@ impl Ui {
 // layout, logical px: a setup wizard. A dark header with the accent line under it, the steps on the left, one page at a
 // time on the right, the buttons at the bottom right.
 pub(crate) const WIN_W: f32 = 800.0;
-pub(crate) const WIN_H: f32 = 728.0;
+pub(crate) const WIN_H: f32 = 756.0;
 const HEAD_H: f32 = 64.0;
 const SIDE_W: f32 = 210.0;
 const PAD: f32 = 32.0;
