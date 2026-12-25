@@ -1368,6 +1368,10 @@
         <div class="track-fill" id="ytToolFill"></div>
       </div>
     </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#202022;border-bottom:1px solid #2C2C30;font-size:11px;color:#8B8B90">
+      <span id="ytDlDirText" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Lưu vào: Downloads</span>
+      <button class="action-btn" id="btnYtPickDir" style="flex:0 0 auto">Đổi thư mục</button>
+    </div>
     <div class="yt-tabs">
       <button class="yt-tab active" data-yt-tab="video">Video</button>
       <button class="yt-tab" data-yt-tab="audio">Audio</button>
@@ -1396,6 +1400,7 @@
     </div>
     <div class="pop-body" id="dlBody"></div>
     <div class="pop-foot">
+      <button class="action-btn" id="btnDlPickDir">Đổi thư mục</button>
       <button class="action-btn" id="btnOpenDlFolder">Mở thư mục</button>
       <button class="action-btn" id="btnAllDownloads">Xem tất cả</button>
     </div>
@@ -1486,9 +1491,12 @@
   const ytToolFill = document.getElementById('ytToolFill');
   const btnYtSort = document.getElementById('btnYtSort');
   const ytBody = document.getElementById('ytBody');
+  const ytDlDirText = document.getElementById('ytDlDirText');
+  const btnYtPickDir = document.getElementById('btnYtPickDir');
 
   const dlPop = document.getElementById('dlPop');
   const dlBody = document.getElementById('dlBody');
+  const btnDlPickDir = document.getElementById('btnDlPickDir');
   const btnOpenDlFolder = document.getElementById('btnOpenDlFolder');
   const btnAllDownloads = document.getElementById('btnAllDownloads');
 
@@ -1519,6 +1527,7 @@
     toolInstall: null,
     ytdlpAvailable: false,
     ffmpegAvailable: false,
+    downloadDir: '',
     downloads: [],
     dlFilter: 'all',
     popover: null,
@@ -2572,6 +2581,11 @@
         state.siteWhitelisted = Boolean(msg.site_whitelisted);
         state.ytdlpAvailable = Boolean(msg.ytdlp_available);
         state.ffmpegAvailable = Boolean(msg.ffmpeg_available);
+        if (typeof msg.download_dir === 'string') {
+          state.downloadDir = msg.download_dir;
+          ytDlDirText.textContent = 'Lưu vào: ' + (msg.download_dir || 'Downloads');
+          ytDlDirText.title = msg.download_dir || '';
+        }
         state.zoom = msg.zoom || 1.0;
         state.ytVideoId = msg.yt_video_id || null;
         state.ytProbing = Boolean(msg.yt_probing);
@@ -2653,6 +2667,12 @@
     });
   });
 
+  btnYtPickDir.addEventListener('click', () => {
+    send({ type: 'pick_download_dir' });
+  });
+  btnDlPickDir.addEventListener('click', () => {
+    send({ type: 'pick_download_dir' });
+  });
   btnOpenDlFolder.addEventListener('click', () => {
     closePopover();
     send({ type: 'open_download_dir' });

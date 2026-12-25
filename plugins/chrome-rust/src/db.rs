@@ -5,8 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::yt;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MigrationReport {
     pub copied_profile: bool,
@@ -60,7 +58,17 @@ fn copy_dir_recursive(src: &Path, dst: &Path, report: &mut MigrationReport) {
 pub fn migrate_legacy_data(old_dir: &Path, new_dir: &Path) -> MigrationReport {
     let mut report = MigrationReport::default();
     let _ = std::fs::create_dir_all(new_dir);
+    let _ = std::fs::create_dir_all(new_dir.join("bin"));
     let _ = std::fs::create_dir_all(new_dir.join("tools"));
+
+    // One-time non-destructive copy of `chrome-rust/profile` -> `chrome-rust/webview2`
+    let local_old_profile = new_dir.join("profile");
+    let new_wv2 = new_dir.join("webview2");
+    if !new_wv2.exists() && local_old_profile.is_dir() {
+        let before = report.files_copied;
+        copy_dir_recursive(&local_old_profile, &new_wv2, &mut report);
+        report.copied_profile = report.files_copied > before || new_wv2.exists();
+    }
 
     if !old_dir.exists() || old_dir == new_dir {
         return report;
@@ -88,11 +96,10 @@ pub fn migrate_legacy_data(old_dir: &Path, new_dir: &Path) -> MigrationReport {
     }
 
     let old_profile = old_dir.join("profile");
-    let new_profile = new_dir.join("profile");
-    if !new_profile.exists() && old_profile.is_dir() {
+    if !new_wv2.exists() && old_profile.is_dir() {
         let before = report.files_copied;
-        copy_dir_recursive(&old_profile, &new_profile, &mut report);
-        report.copied_profile = report.files_copied > before || new_profile.exists();
+        copy_dir_recursive(&old_profile, &new_wv2, &mut report);
+        report.copied_profile = report.files_copied > before || new_wv2.exists();
     }
 
     report
@@ -1110,28 +1117,32 @@ impl BrowserDb {
 
     pub fn resolved_download_dir(settings: &BrowserSettings) -> PathBuf {
         let raw = settings.download_dir.trim();
-        if raw.is_empty() {
-            yt::download_dir()
-        } else {
+        let candidate = if !raw.is_empty() {
             let p = PathBuf::from(raw);
-            if p.is_absolute() {
-                p
+            if p.is_absolute() && !crate::shell_io::is_onedrive_path(&p) {
+                Some(p)
             } else {
-                yt::download_dir()
+                None
             }
-        }
+        } else {
+            None
+        };
+        crate::shell_io::resolve_real_downloads_dir(
+            candidate.or_else(dirs::download_dir),
+            std::env::var_os("USERPROFILE").map(PathBuf::from),
+        )
     }
 
     pub fn resolved_tools_dir(settings: &BrowserSettings, app_data_dir: &Path) -> PathBuf {
         let raw = settings.tools_dir.trim();
         if raw.is_empty() {
-            app_data_dir.join("tools")
+            app_data_dir.join("bin")
         } else {
             let p = PathBuf::from(raw);
             if p.is_absolute() {
                 p
             } else {
-                app_data_dir.join("tools")
+                app_data_dir.join("bin")
             }
         }
     }
@@ -1244,7 +1255,7 @@ mod tests {
         assert!(rep1.copied_profile);
         assert_eq!(std::fs::read(new_dir.join("browser.db")).unwrap(), b"db-v1");
         assert_eq!(
-            std::fs::read(new_dir.join("profile/Default/Cookies")).unwrap(),
+            std::fs::read(new_dir.join("webview2/Default/Cookies")).unwrap(),
             b"cookie-v1"
         );
         // Source MUST remain intact

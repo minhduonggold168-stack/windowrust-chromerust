@@ -2,13 +2,13 @@
 
 mod browser;
 mod db;
+mod shell_io;
 mod yt;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,6 +86,7 @@ enum ChromeMsg {
     OpenFile { path: String },
     RevealFile { path: String },
     OpenDownloadDir,
+    PickDownloadDir,
     FocusContent,
 }
 
@@ -352,27 +353,69 @@ fn send_to_internal(tab_id: u64, payload: &Value) {
     }
 }
 
-fn open_path_shell(path_str: &str) {
+fn open_path_shell(
+    owner_hwnd: isize,
+    window_id: WindowId,
+    path_str: &str,
+    proxy: &EventLoopProxy<BrowserEvent>,
+) {
     let p = Path::new(path_str);
-    if p.exists() {
-        let _ = Command::new("explorer.exe").arg(p).spawn();
+    if let shell_io::OpenFallbackAction::PlayInInternalTab(media_path) =
+        shell_io::open_file_interactive(owner_hwnd, p)
+    {
+        let token = browser::register_local_media(&media_path);
+        let url = format!("{}/player?token={token}", browser::INTERNAL_ORIGIN);
+        let _ = proxy.send_event(BrowserEvent::OpenNewTab {
+            window_id,
+            url,
+            activate: true,
+        });
     }
 }
 
-fn reveal_path_shell(path_str: &str, fallback_dir: &Path) {
+fn reveal_path_shell(owner_hwnd: isize, path_str: &str) {
     let p = Path::new(path_str);
-    if p.exists() {
-        let _ = Command::new("explorer.exe")
-            .arg(format!("/select,{}", p.display()))
-            .spawn();
-    } else {
-        let _ = Command::new("explorer.exe").arg(fallback_dir).spawn();
+    if let Err(msg) = shell_io::reveal_in_explorer(p) {
+        shell_io::show_reveal_error(owner_hwnd, &msg);
     }
 }
 
-fn open_dir_shell(dir: &Path) {
+fn open_dir_shell(owner_hwnd: isize, dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
-    let _ = Command::new("explorer.exe").arg(dir).spawn();
+    if let Err(msg) = shell_io::open_folder_shell(dir) {
+        shell_io::show_reveal_error(owner_hwnd, &msg);
+    }
+}
+
+fn prompt_and_remember_download_dir(
+    owner_hwnd: isize,
+    db: &BrowserDb,
+    settings: &mut BrowserSettings,
+    dl_dir_shared: &Arc<Mutex<PathBuf>>,
+    windows: &HashMap<WindowId, BrowserWindow>,
+    adblock: &AdblockState,
+    tools: &yt::ToolPaths,
+) -> Option<PathBuf> {
+    let cur_dir = dl_dir_shared
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| yt::download_dir());
+    let chosen = shell_io::pick_folder_dialog_with_initial(
+        owner_hwnd,
+        "Chọn thư mục lưu tệp tải về",
+        Some(&cur_dir),
+    )?;
+    if !shell_io::confirm_disk_space_if_low(owner_hwnd, &chosen) {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(&chosen);
+    settings.download_dir = chosen.to_string_lossy().into_owned();
+    let _ = db.save_settings(settings);
+    if let Ok(mut g) = dl_dir_shared.lock() {
+        *g = chosen.clone();
+    }
+    push_state_all(windows, db, adblock, tools);
+    Some(chosen)
 }
 
 fn current_tools(settings: &BrowserSettings, app_data_dir: &Path) -> yt::ToolPaths {
@@ -538,6 +581,10 @@ impl BrowserWindow {
 
         let bookmarks = db.list_bookmarks().unwrap_or_default();
         let site_whitelisted = adblock.is_whitelisted(&current_host);
+        let current_dl_dir =
+            BrowserDb::resolved_download_dir(&db.load_settings().unwrap_or_default())
+                .to_string_lossy()
+                .into_owned();
 
         let payload = json!({
             "type": "state",
@@ -556,6 +603,7 @@ impl BrowserWindow {
             "site_whitelisted": site_whitelisted,
             "ytdlp_available": tools.ytdlp.is_some(),
             "ffmpeg_available": tools.ffmpeg.is_some(),
+            "download_dir": current_dl_dir,
             "zoom": zoom,
             "yt_video_id": yt_vid,
             "yt_probing": yt_probing,
@@ -673,7 +721,7 @@ fn push_settings_payload(
     app_data_dir: &Path,
 ) {
     let def_dir = yt::download_dir().to_string_lossy().into_owned();
-    let def_tools = app_data_dir.join("tools").to_string_lossy().into_owned();
+    let def_tools = app_data_dir.join("bin").to_string_lossy().into_owned();
     let tools = current_tools(settings, app_data_dir);
     let whitelist = db.list_adblock_whitelist().unwrap_or_default();
     send_to_internal(
@@ -1237,7 +1285,7 @@ fn main() {
         ),
     );
 
-    let profile_dir = app_data_dir.join("profile");
+    let profile_dir = app_data_dir.join("webview2");
     let db_path = app_data_dir.join("browser.db");
 
     let db = BrowserDb::open(&db_path).expect("failed to open browser.db");
@@ -1997,6 +2045,15 @@ fn main() {
                     path,
                     total_bytes,
                 } => {
+                    if let Some(parent) = Path::new(&path).parent() {
+                        if !shell_io::is_onedrive_path(parent) {
+                            settings.download_dir = parent.to_string_lossy().into_owned();
+                            let _ = db.save_settings(&settings);
+                            if let Ok(mut g) = dl_dir_shared.lock() {
+                                *g = parent.to_path_buf();
+                            }
+                        }
+                    }
                     let db_id = db
                         .insert_download(
                             "web",
@@ -3167,22 +3224,32 @@ fn handle_chrome_msg(
                         })
                 });
             if let Some(job) = picked {
-                let out_dir = dl_dir_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| yt::download_dir());
-                spawn_retry_job(
-                    job,
-                    tools,
-                    out_dir,
+                let owner = windows
+                    .get(&window_id)
+                    .map(|bw| bw.window.hwnd())
+                    .unwrap_or(0);
+                if let Some(out_dir) = prompt_and_remember_download_dir(
+                    owner,
                     db,
-                    downloads,
+                    settings,
+                    dl_dir_shared,
                     windows,
-                    yt_dl_seq,
-                    runtime,
-                    http_client,
-                    proxy,
-                );
+                    adblock,
+                    tools,
+                ) {
+                    spawn_retry_job(
+                        job,
+                        tools,
+                        out_dir,
+                        db,
+                        downloads,
+                        windows,
+                        yt_dl_seq,
+                        runtime,
+                        http_client,
+                        proxy,
+                    );
+                }
             }
         }
         ChromeMsg::YtDownloadAudio { stream_id } => {
@@ -3202,22 +3269,32 @@ fn handle_chrome_msg(
                         })
                 });
             if let Some(job) = picked {
-                let out_dir = dl_dir_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| yt::download_dir());
-                spawn_retry_job(
-                    job,
-                    tools,
-                    out_dir,
+                let owner = windows
+                    .get(&window_id)
+                    .map(|bw| bw.window.hwnd())
+                    .unwrap_or(0);
+                if let Some(out_dir) = prompt_and_remember_download_dir(
+                    owner,
                     db,
-                    downloads,
+                    settings,
+                    dl_dir_shared,
                     windows,
-                    yt_dl_seq,
-                    runtime,
-                    http_client,
-                    proxy,
-                );
+                    adblock,
+                    tools,
+                ) {
+                    spawn_retry_job(
+                        job,
+                        tools,
+                        out_dir,
+                        db,
+                        downloads,
+                        windows,
+                        yt_dl_seq,
+                        runtime,
+                        http_client,
+                        proxy,
+                    );
+                }
             }
         }
         ChromeMsg::YtDownloadThumbnail { as_png } => {
@@ -3234,22 +3311,32 @@ fn handle_chrome_msg(
                     })
                 });
             if let Some(job) = picked {
-                let out_dir = dl_dir_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| yt::download_dir());
-                spawn_retry_job(
-                    job,
-                    tools,
-                    out_dir,
+                let owner = windows
+                    .get(&window_id)
+                    .map(|bw| bw.window.hwnd())
+                    .unwrap_or(0);
+                if let Some(out_dir) = prompt_and_remember_download_dir(
+                    owner,
                     db,
-                    downloads,
+                    settings,
+                    dl_dir_shared,
                     windows,
-                    yt_dl_seq,
-                    runtime,
-                    http_client,
-                    proxy,
-                );
+                    adblock,
+                    tools,
+                ) {
+                    spawn_retry_job(
+                        job,
+                        tools,
+                        out_dir,
+                        db,
+                        downloads,
+                        windows,
+                        yt_dl_seq,
+                        runtime,
+                        http_client,
+                        proxy,
+                    );
+                }
             }
         }
         ChromeMsg::InstallYtTools => {
@@ -3292,38 +3379,73 @@ fn handle_chrome_msg(
                 .find(|d| d.id == id)
                 .and_then(|d| d.retry.clone());
             if let Some(job) = retry_opt {
-                let out_dir = dl_dir_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| yt::download_dir());
-                spawn_retry_job(
-                    job,
-                    tools,
-                    out_dir,
+                let owner = windows
+                    .get(&window_id)
+                    .map(|bw| bw.window.hwnd())
+                    .unwrap_or(0);
+                if let Some(out_dir) = prompt_and_remember_download_dir(
+                    owner,
                     db,
-                    downloads,
+                    settings,
+                    dl_dir_shared,
                     windows,
-                    yt_dl_seq,
-                    runtime,
-                    http_client,
-                    proxy,
-                );
+                    adblock,
+                    tools,
+                ) {
+                    spawn_retry_job(
+                        job,
+                        tools,
+                        out_dir,
+                        db,
+                        downloads,
+                        windows,
+                        yt_dl_seq,
+                        runtime,
+                        http_client,
+                        proxy,
+                    );
+                }
             }
         }
-        ChromeMsg::OpenFile { path } => open_path_shell(&path),
+        ChromeMsg::OpenFile { path } => {
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
+            open_path_shell(owner, window_id, &path, proxy);
+        }
         ChromeMsg::RevealFile { path } => {
-            let dir = dl_dir_shared
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| yt::download_dir());
-            reveal_path_shell(&path, &dir);
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
+            reveal_path_shell(owner, &path);
         }
         ChromeMsg::OpenDownloadDir => {
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
             let dir = dl_dir_shared
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| yt::download_dir());
-            open_dir_shell(&dir);
+            open_dir_shell(owner, &dir);
+        }
+        ChromeMsg::PickDownloadDir => {
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
+            let _ = prompt_and_remember_download_dir(
+                owner,
+                db,
+                settings,
+                dl_dir_shared,
+                windows,
+                adblock,
+                tools,
+            );
         }
         ChromeMsg::FocusContent => {
             if let Some(bw) = windows.get(&window_id) {
@@ -3471,12 +3593,17 @@ fn handle_internal_msg(
                 .get(&window_id)
                 .map(|bw| bw.window.hwnd())
                 .unwrap_or(0);
-            if let Some(dir) = browser::pick_folder_dialog(owner, "Chọn thư mục tải về") {
-                settings.download_dir = dir;
-                let _ = db.save_settings(settings);
-                if let Ok(mut g) = dl_dir_shared.lock() {
-                    *g = BrowserDb::resolved_download_dir(settings);
-                }
+            if prompt_and_remember_download_dir(
+                owner,
+                db,
+                settings,
+                dl_dir_shared,
+                windows,
+                adblock,
+                tools,
+            )
+            .is_some()
+            {
                 push_settings_payload(tab_id, db, settings, app_data_dir);
                 send_to_internal(
                     tab_id,
@@ -3553,20 +3680,30 @@ fn handle_internal_msg(
                 );
             }
         }
-        InternalMsg::OpenFile { path } => open_path_shell(&path),
+        InternalMsg::OpenFile { path } => {
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
+            open_path_shell(owner, window_id, &path, proxy);
+        }
         InternalMsg::RevealFile { path } => {
-            let dir = dl_dir_shared
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| yt::download_dir());
-            reveal_path_shell(&path, &dir);
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
+            reveal_path_shell(owner, &path);
         }
         InternalMsg::OpenDownloadDir => {
+            let owner = windows
+                .get(&window_id)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0);
             let dir = dl_dir_shared
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| yt::download_dir());
-            open_dir_shell(&dir);
+            open_dir_shell(owner, &dir);
         }
     }
 }

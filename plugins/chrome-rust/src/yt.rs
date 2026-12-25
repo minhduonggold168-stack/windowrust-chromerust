@@ -174,13 +174,11 @@ pub fn build_client() -> Result<Client, reqwest::Error> {
 }
 
 pub fn download_dir() -> PathBuf {
-    dirs::download_dir()
-        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
-        .unwrap_or_else(std::env::temp_dir)
+    crate::shell_io::default_downloads_dir()
 }
 
-/// Lookup order: (1) user-configured tools dir, (2) beside current exe,
-/// (3) `%LOCALAPPDATA%\chrome-rust\tools`, (4) system `PATH`.
+/// Lookup order: (1) user-configured tools dir, (2) `<exe_dir>\bin\`, (3) beside current exe,
+/// (4) `%LOCALAPPDATA%\chrome-rust\bin\`, (5) legacy `app_tools_dir` (`tools\`), (6) system `PATH`.
 pub fn find_tool(
     exe_name: &str,
     configured_tools_dir: Option<&Path>,
@@ -196,10 +194,20 @@ pub fn find_tool(
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            let bin_dir = dir.join("bin").join(exe_name);
+            if bin_dir.is_file() {
+                return Some(bin_dir);
+            }
             let local = dir.join(exe_name);
             if local.is_file() {
                 return Some(local);
             }
+        }
+    }
+    if let Some(local_data) = dirs::data_local_dir() {
+        let bin_p = local_data.join("chrome-rust").join("bin").join(exe_name);
+        if bin_p.is_file() {
+            return Some(bin_p);
         }
     }
     if let Some(dir) = app_tools_dir {
@@ -1203,6 +1211,16 @@ async fn fetch_oembed_meta(client: &Client, video_id: &str) -> (Option<String>, 
     )
 }
 
+pub fn build_ytdlp_probe_args(url: &str) -> Vec<String> {
+    vec![
+        "-J".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--".to_string(),
+        url.to_string(),
+    ]
+}
+
 async fn probe_via_ytdlp_cli(
     ytdlp_path: &Path,
     video_id: &str,
@@ -1210,8 +1228,9 @@ async fn probe_via_ytdlp_cli(
     cancel: CancellationToken,
 ) -> Result<VideoInfo, String> {
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+    let args = build_ytdlp_probe_args(&watch_url);
     let mut cmd = Command::new(ytdlp_path);
-    cmd.args(["-J", "--no-playlist", "--no-warnings", &watch_url])
+    cmd.args(&args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -1978,19 +1997,138 @@ pub async fn download_video_or_audio<F>(
         return;
     }
 
-    on_progress(DownloadProgress {
-        video_id: video_id.to_string(),
-        stream_id: stream_id.to_string(),
-        kind: kind.to_string(),
-        state: "done".to_string(),
-        downloaded_bytes: downloaded,
-        total_bytes: Some(downloaded),
-        percent: Some(100.0),
-        speed_bps: None,
-        eta: None,
-        file_path: Some(final_path.to_string_lossy().into_owned()),
-        message: Some("Tải hoàn tất.".to_string()),
-    });
+    match verify_downloaded_file(Some(&final_path)) {
+        Ok((verified_path, actual_size)) => {
+            on_progress(DownloadProgress {
+                video_id: video_id.to_string(),
+                stream_id: stream_id.to_string(),
+                kind: kind.to_string(),
+                state: "done".to_string(),
+                downloaded_bytes: actual_size,
+                total_bytes: Some(actual_size),
+                percent: Some(100.0),
+                speed_bps: None,
+                eta: None,
+                file_path: Some(verified_path.to_string_lossy().into_owned()),
+                message: Some("Tải hoàn tất.".to_string()),
+            });
+        }
+        Err(err) => {
+            on_progress(DownloadProgress {
+                video_id: video_id.to_string(),
+                stream_id: stream_id.to_string(),
+                kind: kind.to_string(),
+                state: "error".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: None,
+                speed_bps: None,
+                eta: None,
+                file_path: None,
+                message: Some(err),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_ytdlp_download_args(
+    ffmpeg_path: Option<&Path>,
+    out_dir: &Path,
+    stem: &str,
+    kind: &str,
+    format_selector: &str,
+    convert_mp3: bool,
+    watch_url: &str,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let mut args: Vec<OsString> = vec![
+        "--no-playlist".into(),
+        "--no-simulate".into(),
+        "--progress".into(),
+        "--newline".into(),
+        "--windows-filenames".into(),
+        "-P".into(),
+        out_dir.as_os_str().to_os_string(),
+    ];
+    if let Some(ff) = ffmpeg_path {
+        if let Some(ff_dir) = ff.parent() {
+            args.push("--ffmpeg-location".into());
+            args.push(ff_dir.as_os_str().to_os_string());
+        }
+    }
+    if convert_mp3 {
+        args.extend([
+            "-f".into(),
+            "ba/b".into(),
+            "-x".into(),
+            "--audio-format".into(),
+            "mp3".into(),
+            "--audio-quality".into(),
+            "320K".into(),
+        ]);
+    } else {
+        args.push("-f".into());
+        args.push(format_selector.into());
+        if kind == "video" && ffmpeg_path.is_some() {
+            args.push("--merge-output-format".into());
+            args.push("mp4".into());
+        }
+    }
+    args.extend([
+        "--print".into(),
+        "after_move:filepath".into(),
+        "-o".into(),
+        format!("{stem}.%(ext)s").into(),
+        "--".into(),
+        watch_url.into(),
+    ]);
+    args
+}
+
+pub fn parse_after_move_filepath(line: &str, out_dir: &Path) -> Option<PathBuf> {
+    let t = line.trim().trim_matches('"');
+    if t.is_empty()
+        || t.starts_with('[')
+        || t.starts_with("WARNING:")
+        || t.starts_with("ERROR:")
+        || t.starts_with("Deleting original file")
+    {
+        return None;
+    }
+    let raw = t.strip_prefix("FINAL_PATH:").map(str::trim).unwrap_or(t);
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let p = Path::new(raw);
+    let is_abs_win = raw.len() >= 3
+        && raw.as_bytes()[0].is_ascii_alphabetic()
+        && raw.as_bytes()[1] == b':'
+        && (raw.as_bytes()[2] == b'\\' || raw.as_bytes()[2] == b'/');
+    if is_abs_win || raw.starts_with(r"\\") || p.is_absolute() {
+        Some(p.to_path_buf())
+    } else if raw.contains('.') && !raw.starts_with('-') {
+        Some(out_dir.join(p))
+    } else {
+        None
+    }
+}
+
+pub fn verify_downloaded_file(candidate: Option<&Path>) -> Result<(PathBuf, u64), String> {
+    let Some(path) = candidate else {
+        return Err("yt-dlp báo hoàn tất nhưng không trả về đường dẫn tệp (after_move:filepath).".to_string());
+    };
+    let clean = crate::shell_io::normalize_shell_path(path)?;
+    let meta = std::fs::metadata(&clean)
+        .map_err(|e| format!("Không đọc được tệp đã tải ({}): {e}", clean.display()))?;
+    if !meta.is_file() {
+        return Err(format!("Đường dẫn tải về không phải tệp: {}", clean.display()));
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err(format!("Tệp tải về bị rỗng (0 bytes): {}", clean.display()));
+    }
+    Ok((clean, len))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2003,7 +2141,7 @@ async fn download_via_ytdlp_cli<F>(
     kind: &str,
     stream_id: &str,
     format_selector: &str,
-    ext: &str,
+    _ext: &str,
     size_hint: Option<u64>,
     convert_mp3: bool,
     cancel: CancellationToken,
@@ -2012,38 +2150,19 @@ async fn download_via_ytdlp_cli<F>(
     F: FnMut(DownloadProgress) + Send,
 {
     let stem = sanitize_filename(title);
-    let target_template = out_dir.join(format!("{stem}.%(ext)s"));
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+    let args = build_ytdlp_download_args(
+        ffmpeg_path,
+        out_dir,
+        &stem,
+        kind,
+        format_selector,
+        convert_mp3,
+        &watch_url,
+    );
 
     let mut cmd = Command::new(ytdlp_path);
-    cmd.args(["--no-playlist", "--no-simulate", "--progress", "--newline"]);
-
-    if let Some(ff) = ffmpeg_path {
-        if let Some(ff_dir) = ff.parent() {
-            cmd.arg("--ffmpeg-location").arg(ff_dir);
-        }
-    }
-
-    if convert_mp3 {
-        cmd.args([
-            "-f",
-            "ba/b",
-            "-x",
-            "--audio-format",
-            "mp3",
-            "--audio-quality",
-            "320K",
-        ]);
-    } else {
-        cmd.args(["-f", format_selector]);
-        if kind == "video" && ffmpeg_path.is_some() && (ext == "mp4" || ext == "mkv") {
-            cmd.args(["--merge-output-format", ext]);
-        }
-    }
-
-    cmd.args(["--print", "after_move:FINAL_PATH:%(filepath)s", "-o"])
-        .arg(target_template)
-        .arg(&watch_url)
+    cmd.args(&args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -2075,19 +2194,22 @@ async fn download_via_ytdlp_cli<F>(
     let stderr_task = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
-            let mut last = String::new();
+            let mut recent: Vec<String> = Vec::new();
             while let Ok(Some(line)) = lines.next_line().await {
                 let t = line.trim();
                 if !t.is_empty() {
-                    last = t.to_string();
+                    if recent.len() >= 4 {
+                        recent.remove(0);
+                    }
+                    recent.push(t.to_string());
                 }
             }
-            last
+            recent.join(" | ")
         })
     });
 
     let mut stdout_lines = child.stdout.take().map(|s| BufReader::new(s).lines());
-    let mut final_path: Option<String> = None;
+    let mut final_path: Option<PathBuf> = None;
     let mut last_emit = Instant::now()
         .checked_sub(PROGRESS_THROTTLE)
         .unwrap_or_else(Instant::now);
@@ -2123,11 +2245,8 @@ async fn download_via_ytdlp_cli<F>(
             match next {
                 Ok(Some(line)) => {
                     let t = line.trim();
-                    if let Some(path) = t.strip_prefix("FINAL_PATH:") {
-                        let p = path.trim();
-                        if !p.is_empty() {
-                            final_path = Some(p.to_string());
-                        }
+                    if let Some(parsed) = parse_after_move_filepath(t, out_dir) {
+                        final_path = Some(parsed);
                     } else if t.starts_with("[Merger]") || t.starts_with("[ExtractAudio]") {
                         on_progress(DownloadProgress {
                             video_id: video_id.to_string(),
@@ -2202,26 +2321,43 @@ async fn download_via_ytdlp_cli<F>(
     };
 
     match status {
-        Ok(exit) if exit.success() => {
-            let final_size = final_path
-                .as_ref()
-                .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()))
-                .or(size_hint)
-                .unwrap_or(0);
-            on_progress(DownloadProgress {
-                video_id: video_id.to_string(),
-                stream_id: stream_id.to_string(),
-                kind: kind.to_string(),
-                state: "done".to_string(),
-                downloaded_bytes: final_size,
-                total_bytes: Some(final_size),
-                percent: Some(100.0),
-                speed_bps: None,
-                eta: None,
-                file_path: final_path,
-                message: Some("Tải hoàn tất.".to_string()),
-            });
-        }
+        Ok(exit) if exit.success() => match verify_downloaded_file(final_path.as_deref()) {
+            Ok((verified, final_size)) => {
+                on_progress(DownloadProgress {
+                    video_id: video_id.to_string(),
+                    stream_id: stream_id.to_string(),
+                    kind: kind.to_string(),
+                    state: "done".to_string(),
+                    downloaded_bytes: final_size,
+                    total_bytes: Some(final_size),
+                    percent: Some(100.0),
+                    speed_bps: None,
+                    eta: None,
+                    file_path: Some(verified.to_string_lossy().into_owned()),
+                    message: Some("Tải hoàn tất.".to_string()),
+                });
+            }
+            Err(err) => {
+                let detail = if last_stderr.is_empty() {
+                    err
+                } else {
+                    format!("{err} | stderr: {last_stderr}")
+                };
+                on_progress(DownloadProgress {
+                    video_id: video_id.to_string(),
+                    stream_id: stream_id.to_string(),
+                    kind: kind.to_string(),
+                    state: "error".to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: size_hint,
+                    percent: None,
+                    speed_bps: None,
+                    eta: None,
+                    file_path: None,
+                    message: Some(detail),
+                });
+            }
+        },
         _ => {
             cleanup_partial_files(out_dir, &stem).await;
             let msg = if last_stderr.is_empty() {
@@ -2819,5 +2955,79 @@ mod tests {
         assert!(!is_valid_thumbnail_response(true, 1024));
         assert!(!is_valid_thumbnail_response(true, 2048));
         assert!(is_valid_thumbnail_response(true, 2049));
+    }
+
+    #[test]
+    fn ytdlp_args_guard_url_with_double_dash_against_flag_injection() {
+        let evil_url = "--exec=calc.exe";
+        let probe_args = build_ytdlp_probe_args(evil_url);
+        let sep_pos = probe_args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(probe_args[sep_pos + 1], evil_url);
+
+        let dl_args = build_ytdlp_download_args(
+            Some(Path::new(r"C:\tools\ffmpeg.exe")),
+            Path::new(r"D:\Videos\video đã cắt"),
+            "clip thử 6",
+            "video",
+            "18/worst",
+            false,
+            evil_url,
+        );
+        let strs: Vec<String> = dl_args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let d_pos = strs.iter().position(|a| a == "--").unwrap();
+        assert_eq!(strs[d_pos + 1], evil_url);
+        assert!(strs.contains(&"--windows-filenames".to_string()));
+        assert!(strs.contains(&"-P".to_string()));
+        assert!(strs.contains(&"--merge-output-format".to_string()));
+        assert!(strs.contains(&"mp4".to_string()));
+        assert!(strs.contains(&"after_move:filepath".to_string()));
+    }
+
+    #[test]
+    fn parse_after_move_filepath_handles_vietnamese_and_skips_status_lines() {
+        let out_dir = Path::new(r"D:\Videos\video đã cắt");
+        assert_eq!(parse_after_move_filepath("[download] 100% of 5.2MiB", out_dir), None);
+        assert_eq!(parse_after_move_filepath("[Merger] Merging formats", out_dir), None);
+        assert_eq!(parse_after_move_filepath("WARNING: something", out_dir), None);
+        assert_eq!(
+            parse_after_move_filepath(r"D:\Videos\video đã cắt\clip thử 6.mp4", out_dir),
+            Some(PathBuf::from(r"D:\Videos\video đã cắt\clip thử 6.mp4"))
+        );
+        assert_eq!(
+            parse_after_move_filepath(r#"FINAL_PATH:D:\Videos\video đã cắt\clip 6.mp4"#, out_dir),
+            Some(PathBuf::from(r"D:\Videos\video đã cắt\clip 6.mp4"))
+        );
+        assert_eq!(
+            parse_after_move_filepath("clip 6.mp4", out_dir),
+            Some(out_dir.join("clip 6.mp4"))
+        );
+    }
+
+    #[test]
+    fn verify_downloaded_file_rejects_missing_and_empty_files() {
+        assert!(verify_downloaded_file(None).is_err());
+        let base = std::env::temp_dir()
+            .join(format!("chromerust-yt-verify-{}", std::process::id()))
+            .join("video đã cắt");
+        let _ = std::fs::remove_dir_all(base.parent().unwrap());
+        std::fs::create_dir_all(&base).unwrap();
+
+        let missing = base.join("missing.mp4");
+        assert!(verify_downloaded_file(Some(&missing)).is_err());
+
+        let empty = base.join("empty.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(verify_downloaded_file(Some(&empty)).is_err());
+
+        let valid = base.join("clip thử 6.mp4");
+        std::fs::write(&valid, b"mp4data").unwrap();
+        let (path, sz) = verify_downloaded_file(Some(&valid)).unwrap();
+        assert_eq!(path, valid);
+        assert_eq!(sz, 7);
+
+        let _ = std::fs::remove_dir_all(base.parent().unwrap());
     }
 }

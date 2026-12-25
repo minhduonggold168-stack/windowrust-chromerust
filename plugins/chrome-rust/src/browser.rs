@@ -72,6 +72,136 @@ pub const HISTORY_DISPLAY: &str = "chromerust://history";
 pub const BOOKMARKS_DISPLAY: &str = "chromerust://bookmarks";
 pub const DOWNLOADS_DISPLAY: &str = "chromerust://downloads";
 pub const SETTINGS_DISPLAY: &str = "chromerust://settings";
+pub const PLAYER_DISPLAY: &str = "chromerust://player";
+
+static PLAYER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static PLAYER_TOKENS: std::sync::OnceLock<Mutex<HashMap<String, std::path::PathBuf>>> =
+    std::sync::OnceLock::new();
+
+pub fn register_local_media(path: &Path) -> String {
+    let map = PLAYER_TOKENS.get_or_init(|| Mutex::new(HashMap::new()));
+    let id = PLAYER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let token = format!("{id:x}-{stamp:x}");
+    if let Ok(mut g) = map.lock() {
+        if g.len() >= 32 {
+            g.clear();
+        }
+        g.insert(token.clone(), path.to_path_buf());
+    }
+    token
+}
+
+fn lookup_local_media(token: &str) -> Option<std::path::PathBuf> {
+    PLAYER_TOKENS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(token).cloned())
+}
+
+fn extract_query_param<'a>(uri: &'a str, key: &str) -> Option<&'a str> {
+    let query = uri.split_once('?')?.1.split('#').next().unwrap_or("");
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key && !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn media_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
+        Some("avi") => "video/x-msvideo",
+        Some("m4a") => "audio/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+fn parse_http_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.trim().parse().ok()?;
+        let len = suffix.min(total);
+        return Some((total - len, total - 1));
+    }
+    let start: u64 = start_s.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.trim().is_empty() {
+        (start.saturating_add(4 * 1024 * 1024 - 1)).min(total - 1)
+    } else {
+        end_s.trim().parse::<u64>().ok()?.min(total - 1)
+    };
+    (end >= start).then_some((start, end))
+}
+
+fn html_escape_basic(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_player_html(token: &str, file_path: &Path) -> String {
+    let name = file_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_path.to_string_lossy().into_owned());
+    let esc_name = html_escape_basic(&name);
+    let esc_path = serde_json::to_string(&file_path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "\"\"".to_string());
+    let esc_tok = html_escape_basic(token);
+    let is_audio = matches!(
+        file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp3") | Some("m4a") | Some("wav") | Some("ogg")
+    );
+    let media_tag = if is_audio {
+        format!(r#"<audio controls autoplay src="/media?token={esc_tok}" style="width:min(720px,92vw)"></audio>"#)
+    } else {
+        format!(r#"<video controls autoplay playsinline src="/media?token={esc_tok}" style="max-width:96vw;max-height:calc(100vh - 88px);background:#000;border-radius:6px"></video>"#)
+    };
+    format!(
+        r#"<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>{esc_name}</title>
+<style>
+*{{box-sizing:border-box}}html,body{{margin:0;height:100%;background:#161617;color:#ECECED;font-family:'Segoe UI Variable','Segoe UI',sans-serif}}
+.bar{{height:48px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #2C2C30;background:#161617}}
+.name{{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.btn{{height:28px;padding:0 12px;border:1px solid #2C2C30;border-radius:5px;background:#202022;color:#ECECED;font-size:12px;cursor:pointer}}
+.btn:hover{{background:#28282B}}
+.stage{{height:calc(100vh - 48px);display:flex;align-items:center;justify-content:center;padding:12px}}
+</style></head><body>
+<div class="bar"><div class="name" title="{esc_name}">{esc_name}</div><button class="btn" id="rev">Mở thư mục</button></div>
+<div class="stage">{media_tag}</div>
+<script>document.getElementById('rev').addEventListener('click',()=>window.chrome.webview.postMessage(JSON.stringify({{type:'reveal_file',path:{esc_path}}})));</script>
+</body></html>"#
+    )
+}
 
 const PAGES_HTML: &str = include_str!("../ui/pages.html");
 const DOWNLOAD_THROTTLE: Duration = Duration::from_millis(120);
@@ -492,6 +622,7 @@ pub fn real_to_display_url(url: &str) -> String {
             "/bookmarks" => BOOKMARKS_DISPLAY.to_string(),
             "/downloads" => DOWNLOADS_DISPLAY.to_string(),
             "/settings" => SETTINGS_DISPLAY.to_string(),
+            "/player" => PLAYER_DISPLAY.to_string(),
             _ => NEWTAB_DISPLAY.to_string(),
         };
     }
@@ -1126,6 +1257,7 @@ fn add_custom_menu_item(
 fn attach_tab_handlers(
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
+    owner_hwnd: isize,
     window_id: WindowId,
     tab_id: u64,
     in_private: bool,
@@ -1151,6 +1283,75 @@ fn attach_tab_handlers(
                     req.Uri(&mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
                     if is_internal_origin(&uri) {
+                        if let Some(rest) = uri.strip_prefix(INTERNAL_ORIGIN) {
+                            let path_only = rest.split(['?', '#']).next().unwrap_or("");
+                            if path_only == "/player" {
+                                let html = extract_query_param(&uri, "token")
+                                    .and_then(|tok| lookup_local_media(tok).map(|p| build_player_html(tok, &p)))
+                                    .unwrap_or_else(|| "<!doctype html><html><body style='background:#161617;color:#ECECED;font-family:Segoe UI,sans-serif;padding:24px'>Không tìm thấy tệp video.</body></html>".to_string());
+                                if let Some(stream) = SHCreateMemStream(Some(html.as_bytes())) {
+                                    let headers = w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+                                    if let Ok(resp) = env.CreateWebResourceResponse(&stream, 200, w!("OK"), headers) {
+                                        let _ = args.SetResponse(&resp);
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            if path_only == "/media" {
+                                let Some(path) = extract_query_param(&uri, "token").and_then(lookup_local_media) else {
+                                    return Ok(());
+                                };
+                                let Ok(mut file) = std::fs::File::open(&path) else {
+                                    return Ok(());
+                                };
+                                let Ok(meta) = file.metadata() else {
+                                    return Ok(());
+                                };
+                                let total = meta.len();
+                                let mime = media_mime_type(&path);
+                                let range_hdr = req.Headers().ok().and_then(|h| {
+                                    let mut ptr = PWSTR::null();
+                                    h.GetHeader(w!("Range"), &mut ptr).ok()?;
+                                    Some(take_pwstr(ptr))
+                                });
+                                use std::io::{Read, Seek, SeekFrom};
+                                let (status_code, reason, bytes, header_str) = if let Some((start, end)) = range_hdr.as_deref().and_then(|r| parse_http_range(r, total)) {
+                                    let chunk_len = (end - start + 1) as usize;
+                                    let mut buf = vec![0u8; chunk_len];
+                                    if file.seek(SeekFrom::Start(start)).is_ok() {
+                                        let n = file.read(&mut buf).unwrap_or(0);
+                                        buf.truncate(n);
+                                    }
+                                    let blen = buf.len();
+                                    let actual_end = start.saturating_add(blen.saturating_sub(1) as u64);
+                                    (
+                                        206,
+                                        "Partial Content",
+                                        buf,
+                                        format!("Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{actual_end}/{total}\r\nContent-Length: {blen}\r\nCache-Control: no-store"),
+                                    )
+                                } else {
+                                    let cap = (total as usize).min(64 * 1024 * 1024);
+                                    let mut buf = vec![0u8; cap];
+                                    let n = file.read(&mut buf).unwrap_or(0);
+                                    buf.truncate(n);
+                                    (
+                                        200,
+                                        "OK",
+                                        buf,
+                                        format!("Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {n}\r\nCache-Control: no-store"),
+                                    )
+                                };
+                                if let Some(stream) = SHCreateMemStream(Some(&bytes)) {
+                                    let h_reason = HSTRING::from(reason);
+                                    let h_headers = HSTRING::from(header_str);
+                                    if let Ok(resp) = env.CreateWebResourceResponse(&stream, status_code, &h_reason, &h_headers) {
+                                        let _ = args.SetResponse(&resp);
+                                    }
+                                }
+                                return Ok(());
+                            }
+                        }
                         let Some(stream) = SHCreateMemStream(Some(PAGES_HTML.as_bytes())) else {
                             return Ok(());
                         };
@@ -1615,11 +1816,29 @@ fn attach_tab_handlers(
                         .and_then(|s| s.to_str())
                         .unwrap_or("");
                     let stem = yt::sanitize_filename(stem_raw);
-                    let final_path = if ext.is_empty() {
-                        out_dir.join(&stem)
+                    let suggested_name = if ext.is_empty() {
+                        stem
                     } else {
-                        yt::unique_output_path(&out_dir, &stem, ext)
+                        format!("{stem}.{ext}")
                     };
+
+                    let Some(final_path) =
+                        crate::shell_io::save_file_dialog(owner_hwnd, &out_dir, &suggested_name)
+                    else {
+                        let _ = args.SetCancel(true);
+                        let _ = args.SetHandled(true);
+                        return Ok(());
+                    };
+                    if let Some(parent) = final_path.parent() {
+                        if !crate::shell_io::confirm_disk_space_if_low(owner_hwnd, parent) {
+                            let _ = args.SetCancel(true);
+                            let _ = args.SetHandled(true);
+                            return Ok(());
+                        }
+                        if let Ok(mut g) = dl_dir_shared.lock() {
+                            *g = parent.to_path_buf();
+                        }
+                    }
                     let final_path_str = final_path.to_string_lossy().into_owned();
                     let final_filename = final_path
                         .file_name()
@@ -1712,7 +1931,12 @@ fn attach_tab_handlers(
                                 let _ = d.CanResume(&mut can_res);
                             }
                             let state_str = match st {
-                                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => "done",
+                                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => {
+                                    let p = Path::new(&path_s);
+                                    let ok_file = p.is_file()
+                                        && std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false);
+                                    if ok_file { "done" } else { "error" }
+                                }
                                 COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED if can_res.as_bool() => {
                                     "paused"
                                 }
@@ -1727,7 +1951,7 @@ fn attach_tab_handlers(
                                 total_bytes: total_b,
                                 path: path_s.clone(),
                             });
-                            if state_str == "done" || state_str == "cancelled" {
+                            if matches!(state_str, "done" | "cancelled" | "error") {
                                 COM_SLOTS.with(|s| {
                                     s.borrow_mut().download_ops.remove(&dl_slot);
                                 });
@@ -1839,6 +2063,7 @@ pub fn spawn_tab_controller(
             attach_tab_handlers(
                 &controller,
                 &webview,
+                host_hwnd,
                 window_id,
                 tab_id,
                 in_private,
@@ -2534,5 +2759,19 @@ mod tests {
             vec![true, true, false, false, false]
         );
         assert_eq!(active_idx, 4);
+    }
+
+    #[test]
+    fn internal_origin_blocks_spoofed_hosts_and_range_parser_works() {
+        assert!(is_internal_origin("https://chromerust.internal"));
+        assert!(is_internal_origin("https://chromerust.internal/downloads"));
+        assert!(!is_internal_origin("https://chromerust.internal.evil.com/downloads"));
+        assert!(!is_internal_origin("http://chromerust.internal/downloads"));
+        assert!(!is_internal_origin("https://example.com"));
+
+        assert_eq!(parse_http_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_http_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(parse_http_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(parse_http_range("bytes=2000-2001", 1000), None);
     }
 }
