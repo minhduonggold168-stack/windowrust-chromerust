@@ -73,7 +73,12 @@ pub(super) fn group_off_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA
 
 pub(super) fn downloads_dir() -> Option<PathBuf> {
     thread_local!(static DIR: std::cell::OnceCell<Option<PathBuf>> = const { std::cell::OnceCell::new() });
-    DIR.with(|d| d.get_or_init(|| sh::known_dir(&windows::Win32::UI::Shell::FOLDERID_Downloads)).clone())
+    DIR.with(|d| d.get_or_init(|| {
+        winrust_common::config::resolve_real_downloads_dir(
+            sh::known_dir(&windows::Win32::UI::Shell::FOLDERID_Downloads),
+            env::var_os("USERPROFILE").map(PathBuf::from),
+        )
+    }).clone())
 }
 
 pub(super) fn same_path(a: &str, b: &str) -> bool { a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/'])) }
@@ -297,11 +302,43 @@ pub(super) fn resort_by_size(list: HWND) -> bool {
     true
 }
 
-/// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
+/// Explorer's "Type" column: real shell type name cached per extension, with localized fallback.
 pub(super) fn type_text(name: &str, dir: bool) -> String {
     if dir { return t!("Папка с файлами", "File folder", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами").into(); }
     let file = name.rsplit('\\').next().unwrap_or(name);
-    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase()), _ => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into() }
+    match file.rsplit_once('.') {
+        Some((stem, e)) if !stem.is_empty() && !e.is_empty() => {
+            let ext = e.to_ascii_lowercase();
+            thread_local! {
+                static CACHE: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
+            }
+            if let Some(hit) = CACHE.with_borrow(|m| m.get(&ext).cloned()) {
+                return hit;
+            }
+            let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                SHGetFileInfoW(
+                    w(&format!("x.{ext}")).as_ptr(),
+                    0x80,
+                    &mut fi,
+                    size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+                )
+            } != 0;
+            let label = if ok {
+                let len = fi.szTypeName.iter().position(|&c| c == 0).unwrap_or(fi.szTypeName.len());
+                let shell_name = String::from_utf16_lossy(&fi.szTypeName[..len]).trim().to_string();
+                if !shell_name.is_empty() { shell_name } else {
+                    tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase())
+                }
+            } else {
+                tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase())
+            };
+            CACHE.with_borrow_mut(|m| { m.insert(ext, label.clone()); });
+            label
+        }
+        _ => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into(),
+    }
 }
 
 /// Explorer shows file sizes in KB; the bigger ones read better in MB / GB.

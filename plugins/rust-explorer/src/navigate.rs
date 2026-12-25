@@ -93,9 +93,36 @@ pub(super) fn own_icon_type(ext: &str) -> bool { matches!(ext, "exe" | "lnk" | "
 
 /// The icon of a type of file, or of a plain folder: only the name is looked at.
 pub(super) fn general_icon(name: &str, dir: bool) -> i32 {
+    use windows_sys::Win32::UI::Shell::{SHGSI_SMALLICON, SHGSI_SYSICONINDEX, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_AUDIOFILES, SIID_IMAGEFILES, SIID_VIDEOFILES};
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
-    unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
+    let ok = unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) } != 0;
+    if !dir {
+        thread_local! {
+            static UNKNOWN_ICON: std::cell::OnceCell<i32> = const { std::cell::OnceCell::new() };
+        }
+        let unknown = UNKNOWN_ICON.with(|c| *c.get_or_init(|| {
+            let mut ufi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+            let _ = unsafe { SHGetFileInfoW(w("x.__winrust_unknown_ext__").as_ptr(), 0x80, &mut ufi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
+            ufi.iIcon
+        }));
+        if !ok || fi.iIcon <= 0 || fi.iIcon == unknown {
+            let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let stock = match ext.as_str() {
+                "mp4" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "m4v" | "flv" | "ts" | "mpg" | "mpeg" => Some(SIID_VIDEOFILES),
+                "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "opus" | "wma" => Some(SIID_AUDIOFILES),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" => Some(SIID_IMAGEFILES),
+                _ => None,
+            };
+            if let Some(id) = stock {
+                let mut si: SHSTOCKICONINFO = unsafe { std::mem::zeroed() };
+                si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+                if unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX | SHGSI_SMALLICON, &mut si) } >= 0 && si.iSysImageIndex > 0 {
+                    return si.iSysImageIndex;
+                }
+            }
+        }
+    }
     fi.iIcon
 }
 

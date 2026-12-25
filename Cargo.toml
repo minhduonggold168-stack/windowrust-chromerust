@@ -75,6 +75,7 @@ members = [
     "plugins/wintools",
     "plugins/oxid-settings",
     "tools/winrust-sign",
+    "tools/winrust-setup",
 ]
 # Stay separate projects with their own target\ and Cargo.lock, because they need panic = "unwind" (the profile below is
 # shared by every member): rust-search's service threads must not take the process down.

@@ -15,6 +15,7 @@ pub mod audio;
 pub mod apps;
 pub mod assoc;
 pub mod bar_displays;
+pub mod config;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
 pub mod dwrite;
@@ -23,6 +24,7 @@ pub mod fg;
 pub mod files;
 pub mod icons;
 pub mod install;
+pub mod ipc;
 pub mod journal;
 pub mod launch;
 pub mod live_wallpaper;
@@ -42,6 +44,8 @@ pub mod content;
 pub mod extract;
 pub mod search;
 pub mod settings;
+pub mod shell_reveal;
+pub use shell_reveal::reveal_in_explorer;
 pub mod shortcuts;
 pub mod startup;
 pub mod store;
@@ -91,13 +95,19 @@ pub fn replacement_file_manager() -> Option<PathBuf> {
     (reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)).then(file_manager).flatten()
 }
 
-/// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
+/// "Show in folder": opens `path`'s folder with the file selected in the active rust-explorer replacement,
+/// or via `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` (never `explorer.exe /select`).
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
-    let _ = match file_manager() {
-        Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new(launch::system_program("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn(),
-    };
+    let target = std::path::Path::new(path);
+    if !target.exists() {
+        return;
+    }
+    if let Some(rx) = replacement_file_manager() {
+        let _ = Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn();
+        return;
+    }
+    let _ = reveal_in_explorer(target);
 }
 
 pub const THIS_PC: &str = "shell:MyComputerFolder";

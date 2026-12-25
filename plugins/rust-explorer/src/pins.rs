@@ -103,17 +103,18 @@ pub fn import_explorer_once(folders: &[KnownFolder]) {
 
 fn standard_user_dirs() -> Vec<PathBuf> {
     let profile = env::var_os("USERPROFILE").map(PathBuf::from);
+    let downloads = winrust_common::config::resolve_real_downloads_dir(
+        crate::sh::known_dir(&FOLDERID_Downloads),
+        profile.clone(),
+    );
     [
-        (&FOLDERID_Desktop, "Desktop"),
-        (&FOLDERID_Downloads, "Downloads"),
-        (&FOLDERID_Documents, "Documents"),
-        (&FOLDERID_Pictures, "Pictures"),
+        crate::sh::known_dir(&FOLDERID_Desktop).or_else(|| profile.as_ref().map(|p| p.join("Desktop"))),
+        downloads,
+        crate::sh::known_dir(&FOLDERID_Documents).or_else(|| profile.as_ref().map(|p| p.join("Documents"))),
+        crate::sh::known_dir(&FOLDERID_Pictures).or_else(|| profile.as_ref().map(|p| p.join("Pictures"))),
     ]
     .into_iter()
-    .filter_map(|(id, fallback)| {
-        crate::sh::known_dir(id)
-            .or_else(|| profile.as_ref().map(|p| p.join(fallback)))
-    })
+    .flatten()
     .collect()
 }
 

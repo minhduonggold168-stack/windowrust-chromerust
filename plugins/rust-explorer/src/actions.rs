@@ -398,18 +398,7 @@ pub(super) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
         let hw = h as usize; // HWND is not Send
         let path = p;
         std::thread::spawn(move || unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-            // like Explorer: the program starts in the file's folder (games look for files next to it)
-            let (file, dir) = (w(&path.to_string_lossy()), path.parent().map(|d| w(&d.to_string_lossy())));
-            let dir_ptr = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
-            let r = ShellExecuteW(hw as HWND, w("open").as_ptr(), file.as_ptr(), ptr::null(), dir_ptr, SW_SHOWNORMAL);
-            if (r as isize) <= 32 {
-                // a type that has no "open" verb keeps the default one
-                ShellExecuteW(hw as HWND, ptr::null(), file.as_ptr(), ptr::null(), dir_ptr, SW_SHOWNORMAL);
-            }
-            // an unassociated file makes Windows show its "How do you want to open this file?" chooser, which lands partly off
-            // screen without Explorer as the shell (#191): pull it back in, as the context menu's own dialogs already are
-            sh::keep_on_screen(sh::top_windows());
+            open_item::open_shell_item_interactive(hw as HWND, &path);
         });
     }
 }

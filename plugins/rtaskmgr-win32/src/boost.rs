@@ -502,4 +502,20 @@ mod tests {
     fn needs_admin_without_it() {
         assert!(matches!(state(Id::Game, false), State::Unavailable(_)));
     }
+
+    #[test]
+    fn profiles_never_touch_appxsvc_clipsvc_or_media_hosts() {
+        for svc in GAME_SVCS.iter().chain(WORK_SVCS) {
+            let low = svc.to_ascii_lowercase();
+            for protected in ["appxsvc", "clipsvc", "staterepository", "installservice"] {
+                assert_ne!(low, protected, "protected service must not be stopped: {svc}");
+            }
+        }
+        for exe in SHELL_EXES {
+            let low = exe.to_ascii_lowercase();
+            for protected in ["video.ui", "wmplayer", "zunevideo", "applicationframehost", "appx"] {
+                assert!(!low.contains(protected), "protected media/AppX host in SHELL_EXES: {exe}");
+            }
+        }
+    }
 }

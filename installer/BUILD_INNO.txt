@@ -1,0 +1,1 @@
+winget install --id JRSoftware.InnoSetup -e && & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "installer\WinRust_Setup.iss"

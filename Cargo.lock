@@ -3873,6 +3873,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "winrust-setup"
+version = "1.0.0"
+dependencies = [
+ "embed-resource",
+ "sha2",
+ "windows",
+ "windows-sys 0.61.2",
+ "winrust-common",
+ "zip",
+]
+
+[[package]]
 name = "winrust-sign"
 version = "0.1.0"
 dependencies = [

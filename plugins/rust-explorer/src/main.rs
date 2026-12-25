@@ -54,6 +54,7 @@ mod listing;
 mod actions;
 mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this window
 mod menus;
+mod open_item; // UTF-16 ShellExecuteExW + 0x80040900 fallback + SHOpenWithDialog
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;
@@ -715,7 +716,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_CLOSE if desk() => { power::ask(); 0 }
             WM_CLOSE if defer_move_close() => 0,
             WM_CLOSE => { DestroyWindow(h); 0 }
-            WM_DESTROY => { wm::NETWORK_NAV.bump(); wm::LISTING.bump(); cancel_dir_sizes(); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => {
+                wm::NETWORK_NAV.bump();
+                wm::LISTING.bump();
+                cancel_dir_sizes();
+                if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); }
+                let (himl, ghiml) = ST.with_borrow_mut(|st| {
+                    let out = (st.himl, st.ghiml);
+                    st.himl = 0;
+                    st.ghiml = 0;
+                    out
+                });
+                if himl != 0 { ImageList_Destroy(himl as _); }
+                if ghiml != 0 { ImageList_Destroy(ghiml as _); }
+                let old_wall = WALL.replace((0, 0, 0)).0;
+                if old_wall != 0 { windows_sys::Win32::Graphics::Gdi::DeleteObject(old_wall as _); }
+                windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h);
+                shellwin::revoke();
+                PostQuitMessage(0);
+                0
+            }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
@@ -806,6 +826,7 @@ fn main() {
     let new_window = env::args().skip(1).any(|arg| arg == "--new-window");
     if !bin && !new_window && !desktop && single_marker().exists() && give_to_open_window() { return; }
     sh::init();
+    let _ = winrust_common::config::ensure_user_config();
     if !bin { pins::import_explorer_once(&pins::known_folders()); }
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
@@ -823,10 +844,10 @@ fn main() {
         // desktop without a wallpaper file shows black, not window white
         // desktop: COLOR_BACKGROUND, the user's solid colour when there is no picture, never black (#108, #111)
         let bg = if desktop { windows_sys::Win32::Graphics::Gdi::GetSysColorBrush(1) as _ } else { windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(ui::pal().bg) };
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ui::proc), hInstance: inst, lpszClassName: w("RxChrome").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ui::nav_proc), hInstance: inst, lpszClassName: w("RxNav").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(details::proc), hInstance: inst, lpszClassName: w("RxDetails").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(ui::proc), hInstance: inst, lpszClassName: w("RxChrome").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(ui::nav_proc), hInstance: inst, lpszClassName: w("RxNav").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(details::proc), hInstance: inst, lpszClassName: w("RxDetails").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
         let browser = if desktop {
             DESKTOP.store(true, Relaxed);
             // the whole screen: it paints the wallpaper too; the icon list sits above the bar (desk_top / desk_bottom)
@@ -1329,10 +1350,14 @@ mod tests {
 
     #[test]
     fn type_and_size_read_like_explorers() {
-        // the tests run in Russian (lang!() in a test build), like Explorer's own Type column
+        // the tests run in Russian (lang!() in a test build), and known extensions use Windows SHGFI_TYPENAME
         assert_eq!(type_text("x", true), "Папка с файлами");
-        assert_eq!(type_text("a.txt", false), "Файл TXT");
-        assert_eq!(type_text("C:\\d\\b.tar.gz", false), "Файл GZ");
+        let txt = type_text("a.txt", false);
+        assert!(!txt.is_empty() && (txt.to_ascii_lowercase().contains("txt") || txt.to_ascii_lowercase().contains("text")), "{txt}");
+        let mp4 = type_text(r"video đã cắt\6.mp4", false);
+        assert!(!mp4.is_empty(), "mp4 must have a non-empty shell type label");
+        let gz = type_text("C:\\d\\b.tar.gz", false);
+        assert!(!gz.is_empty(), "{gz}");
         assert_eq!(type_text(".gitignore", false), "Файл"); // a dot file has no extension
         assert_eq!(type_text("Makefile", false), "Файл");
         assert_eq!(size_text(1), "1 KB");

@@ -991,4 +991,18 @@ mod tests {
         assert!(can_replace_updaters(false).is_err());
         assert!(can_replace_updaters(true).is_ok());
     }
+
+    #[test]
+    fn never_touches_appx_licensing_or_mp4_associations() {
+        for (svc, _) in services().into_iter().chain(upd_services()) {
+            let low = svc.to_ascii_lowercase();
+            for protected in ["appxsvc", "clipsvc", "staterepository", "installservice"] {
+                assert_ne!(low, protected, "protected service must not be touched: {svc}");
+            }
+        }
+        for (k, v, _, _) in regs().into_iter().chain(ntfs_regs()).chain(bg_regs()).chain(vbs_regs()) {
+            let kl = k.to_ascii_lowercase();
+            assert!(!kl.contains(".mp4") && !kl.contains("zunevideo"), "video association/app touched: {k}\\{v}");
+        }
+    }
 }

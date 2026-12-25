@@ -4,6 +4,7 @@ target/
 /payload/*.exe
 dist/
 release-assets/
+/release/
 plugins/chrome-rust/target/
 plugins/rust-search/target/
 *.log

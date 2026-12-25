@@ -1825,6 +1825,10 @@ impl App {
         if let Some(s) = self.data.borrow_mut().etw.take() {
             crate::net::stop(s);
         }
+        let old_brush = self.edit_brush.replace(0);
+        if old_brush != 0 {
+            unsafe { winapi::um::wingdi::DeleteObject(old_brush as _) };
+        }
         self.tray.set_visibility(false);
         nwg::stop_thread_dispatch();
     }
