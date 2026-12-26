@@ -1,0 +1,14 @@
+# WinRust configuration (auto-copied to %APPDATA%\WinRust\config.toml on first run)
+[paths]
+home = "%USERPROFILE%"
+downloads = "%USERPROFILE%\\Downloads"
+
+[explorer]
+# Optional fallback video player when Windows returns 0x80040900 / missing association.
+# Leave empty to auto-detect: wintools.exe (player) -> wmplayer.exe -> vlc.exe -> mpv.exe -> ffplay.exe.
+video_player_fallback = ""
+auto_detect_players = ["wmplayer.exe", "vlc.exe", "mpv.exe", "ffplay.exe"]
+
+[shell]
+# Manual opt-in only. Installer never modifies HKCU\...\Winlogon\Shell automatically.
+replace_explorer = false
