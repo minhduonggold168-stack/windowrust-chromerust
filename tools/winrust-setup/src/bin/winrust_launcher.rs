@@ -7,6 +7,8 @@ use std::{
     process::Command,
     ptr,
 };
+#[cfg(feature = "winos-ui")]
+use windows_sys::Win32::UI::WindowsAndMessaging::BS_GROUPBOX;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject},
@@ -27,8 +29,11 @@ const ID_PHOTOVIEW: isize = 103;
 const ID_WINTOOLS: isize = 104;
 const ID_SETTINGS: isize = 105;
 const ID_SHORTCUTS: isize = 106;
+#[cfg(feature = "winos-ui")]
 const ID_TOPBAR: isize = 107;
 const ID_CONFIG: isize = 108;
+#[cfg(feature = "winos-ui")]
+const ID_OXID_SETTINGS: isize = 109;
 const ID_RESTORE: isize = 201;
 const ID_OPT_IN: isize = 202;
 
@@ -124,6 +129,9 @@ unsafe extern "system" fn wnd_proc(
                 ID_WINTOOLS => launch_sibling(hwnd, "wintools.exe"),
                 ID_SETTINGS => launch_sibling(hwnd, "rust-settings.exe"),
                 ID_SHORTCUTS => launch_sibling(hwnd, "rust-shortcuts.exe"),
+                #[cfg(feature = "winos-ui")]
+                ID_OXID_SETTINGS => launch_sibling(hwnd, "oxid-settings.exe"),
+                #[cfg(feature = "winos-ui")]
                 ID_TOPBAR => launch_sibling(hwnd, "topbar.exe"),
                 ID_CONFIG => open_config(hwnd),
                 ID_RESTORE => match restore_default_explorer() {
@@ -200,6 +208,32 @@ unsafe fn add_button(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32, i
     b
 }
 
+#[cfg(feature = "winos-ui")]
+unsafe fn add_groupbox(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    let cls = wide_str("BUTTON");
+    let txt = wide_str(text);
+    let inst = unsafe { GetModuleHandleW(ptr::null()) };
+    let g = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | BS_GROUPBOX as u32,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            ptr::null_mut(),
+            inst,
+            ptr::null(),
+        )
+    };
+    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) };
+    unsafe { SendMessageW(g, WM_SETFONT, font as WPARAM, 1) };
+    g
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--restore-explorer") {
@@ -233,6 +267,10 @@ fn main() {
             ..std::mem::zeroed()
         });
         let title = wide_str("WinRust Launcher (Per-User)");
+        #[cfg(feature = "winos-ui")]
+        let win_h = 414;
+        #[cfg(not(feature = "winos-ui"))]
+        let win_h = 342;
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -241,7 +279,7 @@ fn main() {
             160,
             120,
             460,
-            345,
+            win_h,
             ptr::null_mut(),
             ptr::null_mut(),
             inst,
@@ -273,14 +311,23 @@ fn main() {
         add_button(hwnd, "WinTools (Player/Notepad)", 228, 86, 200, 32, ID_WINTOOLS);
         add_button(hwnd, "Rust Settings", 16, 126, 200, 32, ID_SETTINGS);
         add_button(hwnd, "Rust Shortcuts", 228, 126, 200, 32, ID_SHORTCUTS);
-        add_button(hwnd, "Topbar", 16, 166, 200, 32, ID_TOPBAR);
-        add_button(hwnd, "Mở config.toml", 228, 166, 200, 32, ID_CONFIG);
+        add_button(hwnd, "Mở config.toml", 16, 166, 412, 32, ID_CONFIG);
+
+        #[cfg(feature = "winos-ui")]
+        let (restore_y, opt_in_y) = {
+            add_groupbox(hwnd, "Tùy chọn giao diện WinOS (macOS Dock)", 16, 208, 412, 66);
+            add_button(hwnd, "Oxid Settings (macOS Dock)", 28, 232, 190, 32, ID_OXID_SETTINGS);
+            add_button(hwnd, "Topbar", 226, 232, 190, 32, ID_TOPBAR);
+            (286, 330)
+        };
+        #[cfg(not(feature = "winos-ui"))]
+        let (restore_y, opt_in_y) = (214, 258);
 
         add_button(
             hwnd,
             "Khôi phục Explorer mặc định (1-click)",
             16,
-            218,
+            restore_y,
             412,
             36,
             ID_RESTORE,
@@ -289,7 +336,7 @@ fn main() {
             hwnd,
             "Bật thay Shell (Opt-in thủ công)",
             16,
-            262,
+            opt_in_y,
             412,
             32,
             ID_OPT_IN,

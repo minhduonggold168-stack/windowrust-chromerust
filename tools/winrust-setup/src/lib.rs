@@ -449,4 +449,25 @@ mod tests {
             "uninstaller must call restore_default_explorer"
         );
     }
+
+    #[test]
+    fn launcher_gates_winos_ui_buttons_behind_opt_in_feature() {
+        let src = include_str!("bin/winrust_launcher.rs");
+        assert!(src.contains(r#"#[cfg(feature = "winos-ui")]"#));
+        assert!(src.contains("ID_OXID_SETTINGS"));
+        assert!(src.contains("ID_TOPBAR"));
+        assert!(src.contains("oxid-settings.exe"));
+        assert!(src.contains("topbar.exe"));
+
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.contains("ID_OXID_SETTINGS") || line.contains("ID_TOPBAR") {
+                let start = i.saturating_sub(4);
+                let guarded = lines[start..i]
+                    .iter()
+                    .any(|prev| prev.contains(r#"#[cfg(feature = "winos-ui")]"#));
+                assert!(guarded, "line {} is not guarded by winos-ui: {}", i + 1, line);
+            }
+        }
+    }
 }

@@ -12,6 +12,10 @@ path = "src/bin/winrust_setup.rs"
 name = "winrust-launcher"
 path = "src/bin/winrust_launcher.rs"
 
+[features]
+default = []
+winos-ui = []
+
 [dependencies]
 winrust-common = { path = "../../common" }
 sha2 = "0.10.8"
