@@ -4,7 +4,10 @@ use crate::sys::{self, wide};
 use std::{
     path::Path,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, SystemTime},
 };
 use windows_sys::Win32::{
@@ -775,6 +778,29 @@ fn app_icon(root: HKEY, key: &str, sub: &str, cmd: &str) -> Option<(String, i32)
         .and_then(usable)
         .or_else(|| msi().and_then(|s| icon_spec(&s)).and_then(usable))
         .or_else(|| uninstaller_exe(cmd).map(|e| (e, 0)).and_then(usable))
+}
+
+static APPS_LOADING: AtomicBool = AtomicBool::new(false);
+static APPS_READY: Mutex<Option<Vec<App>>> = Mutex::new(None);
+
+/// Loads the installed programs list on a background thread so opening `Apps` never stalls the UI.
+pub fn load_programs_async(ping: fn()) {
+    if APPS_LOADING.swap(true, Relaxed) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let list = programs();
+        if let Ok(mut slot) = APPS_READY.lock() {
+            *slot = Some(list);
+        }
+        APPS_LOADING.store(false, Relaxed);
+        ping();
+    });
+}
+
+/// Takes a completed async installed-programs snapshot if ready.
+pub fn take_programs() -> Option<Vec<App>> {
+    APPS_READY.lock().ok().and_then(|mut s| s.take())
 }
 
 /// The programs of the classic list (HKLM 64/32-bit and HKCU), by name; components and updates are left out.

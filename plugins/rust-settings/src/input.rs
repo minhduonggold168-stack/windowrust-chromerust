@@ -209,7 +209,16 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
             }
         });
         match i {
-            APPS_PAGE => open_app_search(hwnd),
+            APPS_PAGE => {
+                open_app_search(hwnd);
+                ext::load_programs_async(ping);
+            }
+            WU_PAGE => {
+                let s = wu::state();
+                if s.found.is_none() && s.busy.is_none() {
+                    wu::check(ping);
+                }
+            }
             NET_PAGE => {
                 wifi::scan();
                 hotspot::refresh(ping);

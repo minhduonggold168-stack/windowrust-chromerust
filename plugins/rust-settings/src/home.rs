@@ -6,9 +6,9 @@ use crate::glyphs::{GLYPHS, Seg};
 use std::{collections::HashMap, time::Instant};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
-const BREAK: f32 = 0.65; // seconds the cube of a tile takes to break apart as its page opens
-const GLUE: f32 = 0.55; // and to come together again on the way back
-const STAGGER: f32 = 0.035;
+const BREAK: f32 = 0.14; // quick crisp break transition (~140 ms)
+const GLUE: f32 = 0.12;  // quick crisp return transition (~120 ms)
+const STAGGER: f32 = 0.008;
 
 #[derive(Default)]
 pub(super) struct Fx {
@@ -88,7 +88,7 @@ impl Fx {
         if self.still {
             return 1.0;
         }
-        let delay = if self.morph.is_some_and(|m| m.2) { BREAK * 0.35 } else { 0.0 } + STAGGER * k.min(12) as f32;
+        let delay = STAGGER * k.min(3) as f32;
         let t = self.shown.map_or(0.0, |s| (s.elapsed().as_secs_f32() - delay) / length);
         self.moving |= t < 1.0;
         t.clamp(0.0, 1.0)
@@ -97,10 +97,10 @@ impl Fx {
         if self.tiles.len() <= i {
             self.tiles.resize(i + 1, 0.0);
         }
-        self.tiles[i] = self.step(self.tiles[i], over as u8 as f32, 16.0);
+        self.tiles[i] = self.step(self.tiles[i], over as u8 as f32, 32.0);
         let held = self.pressed == Some(i);
         if held {
-            self.press = self.step(self.press, 1.0, 30.0);
+            self.press = self.step(self.press, 1.0, 40.0);
         }
         (self.tiles[i], if held { self.press } else { 0.0 })
     }
@@ -111,18 +111,18 @@ impl Fx {
         if self.row.0 != i {
             self.row = (i, 0.0);
         }
-        self.row.1 = self.step(self.row.1, i.is_some() as u8 as f32, 18.0);
+        self.row.1 = self.step(self.row.1, i.is_some() as u8 as f32, 32.0);
         self.row.1
     }
     pub(super) fn back(&mut self) -> f32 {
-        self.back = self.step(self.back, self.back_hover as u8 as f32, 16.0);
+        self.back = self.step(self.back, self.back_hover as u8 as f32, 32.0);
         self.back
     }
     /// Where the knob of the switch in row `i` is, 0 (off) .. 1 (on).
     pub(super) fn knob(&mut self, i: usize, on: bool) -> f32 {
         let target = on as u8 as f32;
         let v = *self.switches.get(&i).unwrap_or(&target);
-        let v = self.step(v, target, 18.0);
+        let v = self.step(v, target, 32.0);
         self.switches.insert(i, v);
         v
     }
@@ -146,7 +146,7 @@ impl Fx {
     }
     /// Nothing but the scroll position can be changing on the page: it has finished coming in.
     pub(super) fn settled(&self) -> bool {
-        self.morph.is_none() && self.shown.is_some_and(|s| s.elapsed().as_secs_f32() > 1.4)
+        self.morph.is_none() && self.shown.is_some_and(|s| s.elapsed().as_secs_f32() > 0.25)
     }
     /// The running break or glue: (page, 0..1, opening).
     pub(super) fn morph(&mut self) -> Option<(usize, f32, bool)> {

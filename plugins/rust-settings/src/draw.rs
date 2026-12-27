@@ -2,7 +2,6 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
-use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use winrust_common::style::Style;
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -11,7 +10,68 @@ pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
+fn apps_use_light_theme() -> bool {
+    sys::dword(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme").unwrap_or(1) != 0
+}
+
+/// Syncs rust-settings dark/light mode with WinOS Rust (`%ProgramData%\WinOSRust\glass.txt`)
+/// when launched alongside `winos-launcher.exe` or when WinOS Rust's `glass.txt` is present.
+pub(super) fn winos_appearance_override() -> Option<bool> {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    static CACHED: AtomicU8 = AtomicU8::new(0); // 0=unset, 1=none, 2=dark, 3=light
+    static AT: AtomicU64 = AtomicU64::new(0);
+    let now = unsafe { GetTickCount64() };
+    let at = AT.load(Relaxed);
+    if at != 0 && now.saturating_sub(at) < 1000 {
+        return match CACHED.load(Relaxed) {
+            2 => Some(false),
+            3 => Some(true),
+            _ => None,
+        };
+    }
+    let beside_winos = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("winos-launcher.exe").is_file()))
+        .unwrap_or(false);
+    let pd = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+    let glass_path = pd.join("WinOSRust").join("glass.txt");
+    let res = if beside_winos || glass_path.is_file() {
+        let mut appearance = 1u8; // WinOS Rust defaults to dark glass
+        if let Ok(text) = std::fs::read_to_string(&glass_path) {
+            for line in text.lines() {
+                if let Some(v) = line.trim().strip_prefix("appearance=") {
+                    if let Ok(n) = v.trim().parse::<u8>() {
+                        appearance = n;
+                    }
+                }
+            }
+        }
+        match appearance {
+            0 => Some(true),
+            1 => Some(false),
+            _ => Some(apps_use_light_theme()),
+        }
+    } else {
+        None
+    };
+    CACHED.store(match res { None => 1, Some(false) => 2, Some(true) => 3 }, Relaxed);
+    AT.store(now, Relaxed);
+    res
+}
+
 pub(super) fn theme() -> Theme {
+    const fn rgb(r: u32, g: u32, b: u32) -> u32 { r | g << 8 | b << 16 }
+    if let Some(is_light) = winos_appearance_override() {
+        return if is_light {
+            let (bg, card, fg, dim, accent) = (rgb(236, 238, 242), rgb(246, 247, 250), rgb(28, 28, 30), rgb(98, 100, 108), rgb(0, 122, 255));
+            Theme { bg, side: mix(bg, fg, 0.03), card, sep: mix(bg, fg, 0.10), hover: mix(card, fg, 0.045), accent, fg, dim, off: mix(bg, fg, 0.20), square: false }
+        } else {
+            let (bg, card, fg, dim, accent) = (rgb(28, 28, 30), rgb(42, 42, 46), rgb(242, 242, 247), rgb(152, 152, 160), rgb(10, 132, 255));
+            Theme { bg, side: rgb(34, 34, 38), card, sep: mix(bg, fg, 0.11), hover: mix(card, fg, 0.07), accent, fg, dim, off: mix(bg, fg, 0.22), square: false }
+        };
+    }
     let p = winrust_common::style::pal();
     let up = |t: f32| mix(p.bg, p.text, t);
     let card = winrust_common::style::card();
@@ -152,7 +212,8 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
+    let is_light = winos_appearance_override().unwrap_or_else(|| winrust_common::style::style().light());
+    set(20, !is_light as u32); // dark caption buttons when WinOS or style is dark
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
     set(34, t.sep); // border
@@ -425,9 +486,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if y > band.1 {
                     break;
                 }
-                // rows slide up and fade in, one after another
-                let ap = home::FX.with_borrow_mut(|f| f.appear(i.saturating_sub(top_row), 0.3));
-                let y = y + ((1.0 - home::ease_out(ap)) * p(26) as f32) as i32;
+                // rows slide up and fade in crisply (<= 135 ms ease-out)
+                let ap = home::FX.with_borrow_mut(|f| f.appear(i.saturating_sub(top_row), 0.11));
+                let y = y + ((1.0 - home::ease_out(ap)) * p(8) as f32) as i32;
                 let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
                 if r.bottom <= band.0 {
                     continue;
@@ -769,14 +830,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
-        // the next frame, at the display's own rate, only while something moves
-        // a scroll that has just stopped gets one full frame (hover, values that changed meanwhile)
+        // Non-blocking 60 FPS animation timer while transitioning; never stall UI thread with DwmFlush().
         if home::FX.with_borrow(|f| f.moving()) {
-            DwmFlush();
-            InvalidateRect(hwnd, null(), 0);
-        } else if fast {
-            SCROLLED.set(None);
-            InvalidateRect(hwnd, null(), 0);
+            SetTimer(hwnd, ANIM_TIMER, 16, None);
+        } else {
+            KillTimer(hwnd, ANIM_TIMER);
+            if fast {
+                SCROLLED.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
     }
 }
@@ -797,8 +859,8 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
         let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(a.scroll)));
         // the cube being glued back is drawn by the pieces, not by its tile
         let glued = home::FX.with_borrow_mut(|f| f.morph()).filter(|m| !m.2).map(|m| m.0);
-        let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.4));
-        let top = p(22) - scroll - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
+        let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.11));
+        let top = p(22) - scroll - ((1.0 - home::ease_out(head)) * p(6) as f32) as i32;
         let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри");
         let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
         text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
@@ -810,9 +872,9 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
         let d = rd(18) * 2;
         let mut items = Vec::with_capacity(a.pages.len());
         for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
-            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
+            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.11), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
             let e = home::ease_out(ap);
-            let dy = -scroll + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
+            let dy = -scroll + ((1.0 - e) * p(8) as f32 - lit * p(4) as f32 + press * p(3) as f32) as i32;
             let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
             let c = RECT { left: r.left - grow, top: r.top + dy - grow, right: r.right + grow, bottom: r.bottom + dy + grow };
             let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));

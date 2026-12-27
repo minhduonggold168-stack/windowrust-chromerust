@@ -341,8 +341,16 @@ pub(super) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<V
         NET_PAGE => Some(network_rows()),
         BT_PAGE => Some(bt_rows()),
         APPS_PAGE => {
-            let list = apps.get_or_insert_with(ext::programs);
-            Some(APP.with_borrow(|a| apps_rows(list, &a.app_query, BY_DATE.load(std::sync::atomic::Ordering::Relaxed))))
+            if let Some(fresh) = ext::take_programs() {
+                *apps = Some(fresh);
+            }
+            match apps.as_deref() {
+                Some(list) => Some(APP.with_borrow(|a| apps_rows(list, &a.app_query, BY_DATE.load(std::sync::atomic::Ordering::Relaxed)))),
+                None => Some(vec![
+                    Row::Header(t!("Установленные приложения", "Installed apps", ja: "インストール済みアプリ", pt: "Aplicativos instalados", zh: "已安装的应用", es: "Aplicaciones instaladas", de: "Installierte Apps", fr: "Applications installées", tr: "Yüklü uygulamalar", tw: "已安裝的應用程式", uk: "Установлені програми").into()),
+                    Row::Info(t!("Загрузка списка программ…", "Loading installed apps…", tw: "正在載入已安裝的程式…", zh: "正在加载已安装的应用…", uk: "Завантаження списку програм…").into(), t!("Пожалуйста, подождите", "Please wait", tw: "請稍候", zh: "请稍候", uk: "Зачекайте").into()),
+                ]),
+            }
         }
         WU_PAGE => Some(wu_rows()),
         DEFAULT_APPS_PAGE => Some(default_apps::rows()),
