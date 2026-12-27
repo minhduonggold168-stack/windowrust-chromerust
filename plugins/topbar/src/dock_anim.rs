@@ -65,6 +65,11 @@ pub fn reduced_motion_active(cfg: &DockConfig) -> bool {
     cfg.reduced_motion || !winrust_common::motion::enabled()
 }
 
+pub fn magnification_active() -> bool {
+    let cfg = config();
+    cfg.magnification_enabled && !reduced_motion_active(&cfg)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub pos: f32,

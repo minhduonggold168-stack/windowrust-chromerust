@@ -84,12 +84,13 @@ pub(crate) fn bake_frosted(w: i32, h: i32, radius: i32, mat: Mat, tint_pct: u8, 
     let (br, bg, bb) = flat_rgb(mat, light);
     let t = tint_pct.min(100) as f32 / 100.0;
     let base_a = match (mat, light) {
-        (Mat::Label, true) => 0.94,
-        (Mat::Label, false) => 0.92,
-        (Mat::Panel, true) => (0.76 + 0.16 * t).clamp(0.70, 0.94),
-        (Mat::Panel, false) => (0.78 + 0.16 * t).clamp(0.72, 0.94),
-        (Mat::Bar, true) => (0.72 + 0.16 * t).clamp(0.66, 0.90),
-        (Mat::Bar, false) => (0.74 + 0.16 * t).clamp(0.68, 0.90),
+        (Mat::Label, true) => 0.96,
+        (Mat::Label, false) => 0.96,
+        // High-opacity frosted panel fallback: prevent browser text/images behind Start Menu from bleeding through.
+        (Mat::Panel, true) => (0.95 + 0.03 * t).clamp(0.94, 0.98),
+        (Mat::Panel, false) => (0.95 + 0.03 * t).clamp(0.94, 0.98),
+        (Mat::Bar, true) => (0.86 + 0.08 * t).clamp(0.84, 0.94),
+        (Mat::Bar, false) => (0.86 + 0.08 * t).clamp(0.84, 0.94),
     };
     let (spec_rgb, spec_a) = if light { (255.0f32, 0.30f32) } else { (255.0f32, 0.18f32) };
     let hi_peak = if mat == Mat::Label { 0.0 } else if light { 0.14 } else { 0.08 };
@@ -338,7 +339,10 @@ mod tests {
         let (baked, spans) = bake_frosted(64, 32, 12, Mat::Bar, 35, false);
         assert_eq!(baked[0] >> 24, 0, "top-left corner pixel must be transparent");
         let mid_a = baked[16 * 64 + 32] >> 24;
-        assert!(mid_a > 150 && mid_a < 245, "center alpha should be translucent macOS glass, got {mid_a}");
+        assert!(mid_a >= 210 && mid_a <= 246, "center alpha should be crisp frosted glass, got {mid_a}");
+        let (panel, _) = bake_frosted(64, 32, 12, Mat::Panel, 35, false);
+        let panel_a = panel[16 * 64 + 32] >> 24;
+        assert!(panel_a >= 240, "Start Menu panel alpha must block background bleed, got {panel_a}");
         assert!(spans[0].0 > 0, "corner row span should be inset");
         assert!(!gpu_liquid_enabled(), "WinOS Rust must never enable WGPU liquid glass");
     }

@@ -884,8 +884,8 @@ fn opening_opacity(now: u64) -> f32 {
     if !winrust_common::motion::enabled() {
         return 1.0; // there at once with Windows' animation effects off
     }
-    let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
-    1.0 - (1.0 - t).powi(3)
+    let t = (now.saturating_sub(T0.get()) as f32 / winrust_common::motion::PANEL_MS).min(1.0);
+    winrust_common::motion::ease_out(t)
 }
 
 /// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
@@ -919,10 +919,10 @@ unsafe fn anim_step(hw: HWND) {
         return;
     }
     if hw == g {
-        let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
+        let t = (now.saturating_sub(gt0) as f32 / winrust_common::motion::PANEL_MS).min(1.0);
         let q = t * t;
         SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
-        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(8) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
         }
@@ -930,8 +930,8 @@ unsafe fn anim_step(hw: HWND) {
         let p = opening_opacity(now);
         SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
-        SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if now.saturating_sub(T0.get()) >= 220 {
+        SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if now.saturating_sub(T0.get()) as f32 >= winrust_common::motion::PANEL_MS {
             KillTimer(hw, 3);
         }
     } else {
@@ -2073,7 +2073,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
-            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= 220 {
+            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= if winrust_common::motion::enabled() { winrust_common::motion::PANEL_MS as u64 } else { 0 } {
                 let o = act_at(k, x, y).map(|a| a.1);
                 if OVER.replace(o) != o {
                     InvalidateRect(hw, null(), 0);

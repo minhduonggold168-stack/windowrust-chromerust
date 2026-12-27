@@ -1334,7 +1334,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEMOVE => {
             let x = (lp & 0xffff) as i16 as i32;
             let y = (lp >> 16) as i16 as i32;
-            if mac_dock() {
+            if mac_dock() && dock_anim::magnification_active() {
                 dock_anim::on_cursor_move(x as f32, y as f32);
                 if !dock_anim::is_settled() {
                     SetTimer(hwnd, 4, dock_frame_ms(), None);
@@ -1353,35 +1353,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            if HOT.replace(h) != h {
-                tray::hover::leave(hwnd);
-                // the previews stay: the way up to them leaves the app's button, often across a neighbour's. They
-                // close by themselves a moment after the pointer has left both them and their app (thumbs: timer 1)
-                hide_tip(hwnd);
+            let old_h = HOT.replace(h);
+            if old_h != h {
+                KillTimer(hwnd, 2);
                 KillTimer(hwnd, 42);
                 if (TAPP + 1..TAPP + 100).contains(&h) {
                     tray::hover::start(hwnd, bar_idx().get((h - TAPP - 1) as usize).copied(), NONE);
                 } else if matches!(h, TAPP | LANG | WIFI_I | VOL_I | BAT_I | DEV_I | CLOCK | BELL) {
                     tray::hover::start(hwnd, None, h);
-                } else if h != NONE {
-                    // the Mac shows an app's name at once; its windows' previews only when the pointer rests
-                    SetTimer(hwnd, 2, if mac_dock() { 380 } else { 450 }, None);
+                } else {
+                    tray::hover::leave(hwnd);
+                    hide_tip(hwnd);
+                    if h != NONE {
+                        SetTimer(hwnd, 2, winrust_common::motion::TOOLTIP_DELAY_MS, None);
+                    }
                 }
+                // Only repaint when the hovered element actually changed (never on every mouse pixel).
                 InvalidateRect(hwnd, null(), 0);
             }
         }
         WM_MOUSELEAVE => {
-            if mac_dock() {
+            if mac_dock() && dock_anim::magnification_active() {
                 dock_anim::on_cursor_leave();
                 if !dock_anim::is_settled() {
                     SetTimer(hwnd, 4, dock_frame_ms(), None);
                 }
             }
+            KillTimer(hwnd, 2);
+            KillTimer(hwnd, 42); // (not the previews: they are above the dock, and the pointer leaves it to reach them)
             tray::hover::leave(hwnd);
             hide_tip(hwnd);
-            KillTimer(hwnd, 42); // (not the previews: they are above the dock, and the pointer leaves it to reach them)
-            HOT.set(-1);
-            InvalidateRect(hwnd, null(), 0);
+            if HOT.replace(-1) != -1 {
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
         // the wheel on the Task View button goes through the virtual desktops (#367), with Explorer's own shortcuts
         WM_MOUSEWHEEL if HOT.get() == TASKVIEW && !find_other("Shell_TrayWnd").is_null() => step_desktops(if (wp >> 16) as i16 > 0 { -1 } else { 1 }),

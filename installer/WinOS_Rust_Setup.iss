@@ -3,7 +3,7 @@
 ; Never disables/removes AppXSvc, ClipSVC, Microsoft.ZuneVideo, or Microsoft.ZuneMusic.
 
 #define AppName "WinOS Rust"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppPublisher "WinOS Rust Contributors"
 #define AppExeName "winos-launcher.exe"
 
@@ -90,6 +90,7 @@ Source: "..\release\rs-shell.exe"; DestDir: "{app}"; Components: core; Flags: ig
 Source: "..\release\rust-explorer.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "..\release\rtaskmgr-win32.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "..\release\rust-shortcuts.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
+Source: "..\release\rust-settings.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "..\release\winos-launcher.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "..\release\WinOS_Uninstall.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "..\release\config.example.toml"; DestDir: "{app}"; Components: core; Flags: ignoreversion
@@ -104,6 +105,7 @@ Name: "{group}\WinOS Rust Control Center"; Filename: "{app}\winos-launcher.exe";
 Name: "{group}\Topbar (macOS Dock)"; Filename: "{app}\topbar.exe"; Components: core
 Name: "{group}\Rust Explorer"; Filename: "{app}\rust-explorer.exe"; Components: core
 Name: "{group}\Rust Task Manager"; Filename: "{app}\rtaskmgr-win32.exe"; Components: core
+Name: "{group}\WinOS Settings"; Filename: "{app}\rust-settings.exe"; Components: core
 Name: "{group}\Rust Shortcuts"; Filename: "{app}\rust-shortcuts.exe"; Components: core
 Name: "{group}\ChromeRust"; Filename: "{app}\chrome-rust\chrome-rust.exe"; Components: chromerust
 Name: "{group}\Khôi phục Windows Explorer"; Filename: "{app}\winos-launcher.exe"; Parameters: "--restore-explorer"; Components: core

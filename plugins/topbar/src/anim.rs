@@ -3,13 +3,12 @@
 
 use super::*;
 
-// the dock answers the pointer: in in a fifth of a second, out in a seventh (WinRust's bar keeps its calmer pace).
-// The wall-clock slide keeps these per style: same curve, the durations the two styles always had.
-const DOCK_SHOW_MS: f32 = 200.0;
-const DOCK_HIDE_MS: f32 = 150.0;
-const BAR_SHOW_MS: f32 = 380.0;
-const BAR_HIDE_MS: f32 = 240.0;
-const BAR_TIMER_MS: u32 = 4;
+// Unified minimal motion durations shared across WinOS Rust.
+const DOCK_SHOW_MS: f32 = winrust_common::motion::PANEL_MS;
+const DOCK_HIDE_MS: f32 = 120.0;
+const BAR_SHOW_MS: f32 = winrust_common::motion::PANEL_MS;
+const BAR_HIDE_MS: f32 = 120.0;
+const BAR_TIMER_MS: u32 = winrust_common::motion::FRAME_MS;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct BarSlide {
@@ -47,7 +46,7 @@ pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
 }
 
 pub(super) fn ease(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
+    winrust_common::motion::ease_out(t)
 }
 
 static CLOCK_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -71,8 +70,8 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        let (up, down) = if mac() { (85.0, 150.0) } else { (130.0, 180.0) };
-        e.0 = if e.0 < target { (e.0 + dt / up).min(target) } else { (e.0 - dt / down).max(target) };
+        let dur = winrust_common::motion::HOVER_MS;
+        e.0 = if e.0 < target { (e.0 + dt / dur).min(target) } else { (e.0 - dt / dur).max(target) };
         e.0
     });
     if v != target {
@@ -105,7 +104,7 @@ pub(super) unsafe fn press_t(key: i32) -> f32 {
         return 0.0;
     }
     let (k, t0) = PRESS.get();
-    let t = now_ms().saturating_sub(t0) as f32 / 320.0;
+    let t = now_ms().saturating_sub(t0) as f32 / winrust_common::motion::PRESS_MS;
     if k != key || t >= 1.0 {
         return 0.0;
     }

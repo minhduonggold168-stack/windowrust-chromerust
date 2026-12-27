@@ -24,18 +24,29 @@ fn use_popup(version: u32, cb: u32, standard: bool) -> bool { version >= 4 && cb
 
 pub(crate) unsafe fn start(window: HWND, index: Option<usize>, system: i32) {
     let bar = BAR.load(Relaxed) as HWND;
-    if let Some(old) = ACTIVE.get() { leave(old.window); }
     let owner = index.and_then(|i| TAPPS.with_borrow(|icons| icons.get(i).map(Owner::of)));
+    // Deduplicate: staying on the same tray icon/pill must NOT tear down or restart the tooltip timer.
+    if let Some(cur) = ACTIVE.get() {
+        if cur.window == window && cur.owner == owner && cur.system == system {
+            return;
+        }
+        leave(cur.window);
+    }
     if let Some(app) = owner { app.post(WM_MOUSEMOVE); }
     if owner.is_none() && system == NONE { return; }
     ACTIVE.set(Some(Hover { window, owner, system, custom: false, visible: false }));
-    SetTimer(bar, TIMER, 350, None);
+    SetTimer(bar, TIMER, winrust_common::motion::TOOLTIP_DELAY_MS, None);
 }
 
 pub(crate) unsafe fn leave(window: HWND) {
-    let Some(active) = ACTIVE.get().filter(|v| v.window == window) else { return };
-    ACTIVE.set(None);
     let bar = BAR.load(Relaxed) as HWND;
+    let Some(active) = ACTIVE.get().filter(|v| v.window == window || window == bar) else {
+        if window == bar {
+            KillTimer(bar, TIMER);
+        }
+        return;
+    };
+    ACTIVE.set(None);
     KillTimer(bar, TIMER);
     if active.custom {
         if let Some(app) = active.owner { app.post(CLOSE); }

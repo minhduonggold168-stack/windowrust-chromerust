@@ -3,8 +3,11 @@
 
 use super::*;
 
+const SW_ANIM_TIMER: usize = 104;
+
 thread_local! {
     pub(super) static SWWND: Cell<HWND> = const { Cell::new(null_mut()) }; // the Alt+Tab switcher
+    static SW_ANIM_T0: Cell<u64> = const { Cell::new(0) };
     pub(super) static SW: RefCell<(Vec<HWND>, usize)> = const { RefCell::new((Vec::new(), 0)) }; // its windows (z-order) and selection
     static ORIGIN: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(super) static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
@@ -114,9 +117,24 @@ pub(super) unsafe fn sw_layout(sw: HWND) {
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
+    let was_hidden = IsWindowVisible(sw) == 0;
+    let animate = was_hidden && winrust_common::motion::enabled();
+    let ex = GetWindowLongPtrW(sw, GWL_EXSTYLE);
+    if ex & WS_EX_LAYERED as isize == 0 {
+        SetWindowLongPtrW(sw, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+    }
+    if animate {
+        SetLayeredWindowAttributes(sw, 0, 20, LWA_ALPHA);
+    } else {
+        SetLayeredWindowAttributes(sw, 0, 255, LWA_ALPHA);
+    }
     SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SW_VISIBLE.store(true, Relaxed);
+    if animate {
+        SW_ANIM_T0.set(now_ms());
+        SetTimer(sw, SW_ANIM_TIMER, winrust_common::motion::FRAME_MS, None);
+    }
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
 }
@@ -198,6 +216,7 @@ pub(super) unsafe fn alt_done(cancel: bool) {
     let sw = SWWND.get();
     KillTimer(sw, SW_CLIP_TIMER);
     KillTimer(sw, SW_OUTSIDE_TIMER);
+    KillTimer(sw, SW_ANIM_TIMER);
     let previous = ORIGIN.take();
     let selected = SW.with_borrow(|(v, i)| v.get(*i).copied()).filter(|&w| IsWindowVisible(w) != 0);
     let target = if cancel || selected.is_none() {
@@ -285,6 +304,21 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         WM_MBUTTONUP => { if let Some(k) = at() { alt_close(k); } }
         WM_MOUSEWHEEL => alt_tab((wp >> 16) as i16 > 0),
+        WM_TIMER if wp == SW_ANIM_TIMER => {
+            if !winrust_common::motion::enabled() {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                KillTimer(hwnd, SW_ANIM_TIMER);
+                return 0;
+            }
+            let t = now_ms().saturating_sub(SW_ANIM_T0.get()) as f32 / winrust_common::motion::PANEL_MS;
+            if t >= 1.0 {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                KillTimer(hwnd, SW_ANIM_TIMER);
+            } else {
+                let a = (20.0 + 235.0 * winrust_common::motion::ease_out(t)).round().clamp(0.0, 255.0) as u8;
+                SetLayeredWindowAttributes(hwnd, 0, a, LWA_ALPHA);
+            }
+        }
         WM_TIMER if wp == SW_CLIP_TIMER => { ClipCursor(null()); }
         // shortcut: polled, so a touchpad tap under 30 ms can be missed; use a mouse hook if that shows up
         WM_TIMER if wp == SW_OUTSIDE_TIMER => {

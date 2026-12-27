@@ -254,17 +254,33 @@ pub(super) unsafe fn tf_progress(n: i32) -> f32 {
         return 1.0;
     }
     let age = now_ms().saturating_sub(TF_ANIM.get().0) as f32;
-    ease(((age - 25.0 * n as f32) / 200.0).clamp(0.0, 1.0))
+    let stagger = (16.0 * n as f32).min(48.0);
+    winrust_common::motion::ease_out(((age - stagger) / winrust_common::motion::PANEL_MS).clamp(0.0, 1.0))
 }
 
 fn fly_cell_at(lp: LPARAM, n: usize) -> i32 {
-    let (x, y) = ((lp & 0xffff) as i16 as i32 - fly_px(8), ((lp >> 16) & 0xffff) as i16 as i32 - fly_px(8));
-    let cols = fly_cols(n);
-    if x < 0 || y < 0 || x >= fly_px(FCELL) * cols as i32 {
+    if n == 0 {
         return -1;
     }
-    let i = (y / fly_px(FCELL)) * cols as i32 + x / fly_px(FCELL);
+    let (pad, cell) = (fly_px(8), fly_px(FCELL));
+    let (raw_x, raw_y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
+    let cols = fly_cols(n) as i32;
+    let rows = (n as i32 + cols - 1) / cols;
+    let (grid_w, grid_h) = (cell * cols, cell * rows);
+    let tol = fly_px(2);
+    let (x, y) = (raw_x - pad, raw_y - pad);
+    if x < -tol || y < -tol || x >= grid_w + tol || y >= grid_h + tol {
+        return -1;
+    }
+    let (cx, cy) = (x.clamp(0, grid_w - 1), y.clamp(0, grid_h - 1));
+    let i = (cy / cell) * cols + cx / cell;
     if i < n as i32 { i } else { -1 }
+}
+
+fn fly_cell_rect(i: i32, cols: usize) -> RECT {
+    let (pad, cell) = (fly_px(8), fly_px(FCELL));
+    let (x, y) = (pad + (i as usize % cols) as i32 * cell, pad + (i as usize / cols) as i32 * cell);
+    RECT { left: x, top: y, right: x + cell, bottom: y + cell }
 }
 
 unsafe fn release_fly_press(hwnd: HWND, lp: LPARAM, press: FlyPress) {
@@ -356,17 +372,29 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
                 TrackMouseEvent(&mut tme);
                 false
             };
-            if FHOT.replace(n) != n {
+            let old_hot = FHOT.replace(n);
+            if old_hot != n {
                 tray::hover::leave(hwnd);
                 if n >= 0 && !dragging { tray::hover::start(hwnd, over_idx().get(n as usize).copied(), NONE); }
-                InvalidateRect(hwnd, null(), 0);
+                let cols = fly_cols(over_idx().len());
+                if old_hot >= 0 {
+                    let rc = fly_cell_rect(old_hot, cols);
+                    InvalidateRect(hwnd, &rc, 0);
+                }
+                if n >= 0 {
+                    let rc = fly_cell_rect(n, cols);
+                    InvalidateRect(hwnd, &rc, 0);
+                }
             }
             0
         }
         WM_MOUSELEAVE => {
             tray::hover::leave(hwnd);
-            FHOT.set(-1);
-            InvalidateRect(hwnd, null(), 0);
+            let old_hot = FHOT.replace(-1);
+            if old_hot >= 0 {
+                let rc = fly_cell_rect(old_hot, fly_cols(over_idx().len()));
+                InvalidateRect(hwnd, &rc, 0);
+            }
             0
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => { cancel_fly_press(hwnd); 0 }

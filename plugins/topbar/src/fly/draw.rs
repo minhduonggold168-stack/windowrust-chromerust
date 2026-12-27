@@ -85,6 +85,62 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
     GdipDeleteGraphics(g);
 }
 
+thread_local! {
+    static FONT_CACHE: RefCell<Option<((i32, bool, String, String), [HFONT; 10])>> = const { RefCell::new(None) };
+    static DIB_CACHE: Cell<Option<(HBITMAP, *mut u32, i32, i32)>> = const { Cell::new(None) };
+}
+
+unsafe fn cached_fonts(k: Kind) -> [HFONT; 10] {
+    let is_cal = k == Kind::Cal;
+    let scale_key = sc(if is_cal { mz(100) } else { 100 });
+    let ui = ui_face().to_string();
+    let ic = winrust_common::style::icon_face().to_string();
+    let key = (scale_key, is_cal, ui, ic);
+    FONT_CACHE.with_borrow_mut(|slot| {
+        if let Some((ref k0, fonts)) = *slot {
+            if *k0 == key {
+                return fonts;
+            }
+            for f in fonts {
+                DeleteObject(f);
+            }
+        }
+        let (face, gface) = (wide(&key.2), wide(&key.3));
+        let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(if is_cal { mz(px) } else { px }), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+        let fonts = [
+            font(&face, 13, 400),  // 0: f_txt
+            font(&face, 12, 400),  // 1: f_small
+            font(&gface, 16, 400), // 2: f_glyph
+            font(&face, 15, 600),  // 3: f_title
+            font(&face, 34, 600),  // 4: f_big
+            font(&face, 13, 600),  // 5: f_semi
+            font(&face, 18, 700),  // 6: f_head
+            font(&gface, 11, 400), // 7: f_gs
+            font(&face, 12, 600),  // 8: f_label
+            font(&face, 11, 400),  // 9: f_tiny
+        ];
+        *slot = Some((key, fonts));
+        fonts
+    })
+}
+
+unsafe fn acquire_dib(wdc: HDC, w: i32, h: i32) -> (HBITMAP, *mut u32) {
+    if let Some((bmp, bits, cw, ch)) = DIB_CACHE.get() {
+        if cw == w && ch == h && !bmp.is_null() && !bits.is_null() {
+            return (bmp, bits);
+        }
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        DIB_CACHE.set(None);
+    }
+    let (bmp, bits) = crate::mac::dib(wdc, w, h);
+    if !bmp.is_null() && !bits.is_null() {
+        DIB_CACHE.set(Some((bmp, bits, w, h)));
+    }
+    (bmp, bits)
+}
+
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let _t = crate::liquid::Span::new("panel-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -96,12 +152,12 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         return;
     }
     BUSY.set(false);
-    // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
+    // Keep the many antialiased GDI+ writes in a reused CPU-accessible DIB (zero per-frame alloc/free).
     let needs_dib = matches!(k, Kind::Start | Kind::Menu) || style().glass();
-    let (bmp, bits) = if needs_dib { crate::mac::dib(wdc, cr.right, cr.bottom) } else { (CreateCompatibleBitmap(wdc, cr.right, cr.bottom), null_mut()) };
+    let (bmp, bits) = if needs_dib { acquire_dib(wdc, cr.right, cr.bottom) } else { (CreateCompatibleBitmap(wdc, cr.right, cr.bottom), null_mut()) };
     let dc = CreateCompatibleDC(wdc);
     if dc.is_null() || bmp.is_null() || (needs_dib && bits.is_null()) {
-        if !bmp.is_null() { DeleteObject(bmp); }
+        if !needs_dib && !bmp.is_null() { DeleteObject(bmp); }
         if !dc.is_null() { DeleteDC(dc); }
         EndPaint(hw, &ps);
         return;
@@ -121,11 +177,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     drop(_pb);
     let _pc = crate::liquid::Span::new("  p-content");
     SetBkMode(dc, TRANSPARENT as i32);
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    // the island's month alone is drawn larger, its text too (mz() leaves every other panel as it is)
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(if k == Kind::Cal { mz(px) } else { px }), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    let (f_semi, f_head, f_gs, f_label, f_tiny) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600), font(&face, 11, 400));
+    let [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tiny] = cached_fonts(k);
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
     // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
@@ -152,14 +204,13 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     }
     SelectObject(dc, of);
-    for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tiny] {
-        DeleteObject(f);
-    }
     SelectObject(dc, old);
-    DeleteObject(bmp);
+    if !needs_dib {
+        DeleteObject(bmp);
+    }
     DeleteDC(dc);
     if BUSY.get() {
-        SetTimer(hw, 2, 16, None); // next animation frame
+        SetTimer(hw, 2, winrust_common::motion::FRAME_MS, None); // next animation frame
     } else {
         KillTimer(hw, 2);
     }

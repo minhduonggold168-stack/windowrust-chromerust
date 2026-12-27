@@ -182,16 +182,40 @@ pub(super) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
     DeleteObject(f_tiny);
 }
 
+thread_local! {
+    static MAC_START_FONTS: RefCell<Option<((i32, String, String), [HFONT; 3])>> = const { RefCell::new(None) };
+}
+
+unsafe fn cached_start_fonts() -> [HFONT; 3] {
+    let key = (sc(100), ui_face().to_string(), winrust_common::style::icon_face().to_string());
+    MAC_START_FONTS.with_borrow_mut(|slot| {
+        if let Some((ref k0, fs)) = *slot {
+            if *k0 == key {
+                return fs;
+            }
+            for f in fs {
+                DeleteObject(f);
+            }
+        }
+        let fs = [
+            CreateFontW(-sc(20), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(&key.1).as_ptr()), // big
+            CreateFontW(-sc(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(&key.2).as_ptr()), // gbig
+            CreateFontW(-sc(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(&key.2).as_ptr()), // f_link
+        ];
+        *slot = Some((key, fs));
+        fs
+    })
+}
+
 pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_glyph, f_gs, f_semi]: [HFONT; 5]) {
     let k = Kind::Start;
     let rs = rects(k);
     let white = rgb(255, 255, 255);
     let line = crate::mac::hair();
     let q = QUERY.with_borrow(|q| q.clone());
+    let [big, gbig, f_link] = cached_start_fonts();
     if show_start_search() {
         // the search line
-        let big = CreateFontW(-sc(20), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
-        let gbig = CreateFontW(-sc(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
         SelectObject(dc, gbig);
         text(dc, "\u{E721}", r(18, 18, 50, 58), pal().dim, DT_CENTER);
         SelectObject(dc, big);
@@ -200,8 +224,6 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
             text(dc, t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar apps", zh: "搜索应用", tw: "搜尋應用程式", uk: "Пошук програм"), field, mix(pal().dim, pal().bg, 0.2), DT_LEFT);
         }
         SelectObject(dc, f_txt);
-        DeleteObject(big);
-        DeleteObject(gbig);
         if let Some((kr, ka)) = rs.iter().copied().find(|(_, a)| *a == Act::Keyboard) {
             crate::mac::wash(dc, kr, if hot(ka) { 0.1 } else { 0.0 }, sc(8));
             SelectObject(dc, f_gs);
@@ -241,10 +263,12 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
             n += 1;
             crate::mac::wash(dc, *rc, if hot(*a) { 0.09 } else { 0.0 }, sc(14));
             let sz = sc(44);
-            let ic = ICONS.with_borrow_mut(|m| *m.entry(app.1.clone()).or_insert_with(|| lnk_icon_at(&app.1, sz.max(sc(48)).max(icon_px()))));
+            let ic = ICONS.with_borrow(|m| m.get(&app.1).copied());
             let ix = (rc.left + rc.right - sz) / 2;
-            if !ic.is_null() {
-                crate::mac::draw_icon(dc, ic, ix as f32, (rc.top + sc(10)) as f32, sz as f32, 0.0);
+            match ic {
+                Some(h) if !h.is_null() => crate::mac::draw_icon(dc, h, ix as f32, (rc.top + sc(10)) as f32, sz as f32, 0.0),
+                None => enqueue_icon(app.1.clone(), sz.max(sc(48)).max(icon_px())),
+                _ => {}
             }
             SelectObject(dc, f_small);
             text(dc, &app.0, RECT { left: rc.left + sc(4), top: rc.top + sc(58), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
@@ -270,7 +294,6 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
     // the places and tools at the right: a symbol and a name, lit under the pointer
     if links_on() {
         let side = w - SIDE_W;
-        let f_link = CreateFontW(-sc(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
         fill(dc, r(side - 5, fav_y() + fav_h() + 12, side - 4, h - 64 - 12), line, 0);
         for (rc, a) in &rs {
             let Act::Link(i) = *a else { continue };
@@ -283,12 +306,15 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
             text(dc, winrust_common::tables::extra(en, t!(ru, en, ja: ja, pt: pt, zh: zh)), RECT { left: rc.left + sc(34), right: rc.right - sc(4), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.25) }, DT_LEFT | DT_END_ELLIPSIS);
         }
         SelectObject(dc, f_txt);
-        DeleteObject(f_link);
     }
     let apps = APPS.lock().unwrap();
     let open_group = OPEN_GROUP.lock().unwrap().clone();
+    let h_px = sc(h);
     for (rc, a) in &rs {
         let Act::App(i) = *a else { continue };
+        if rc.bottom <= 0 || rc.top >= h_px {
+            continue;
+        }
         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
         if q.is_empty() && i > top && (i == seg.at || i == seg.at + seg.n) {
             fill(dc, RECT { left: rc.left + sc(10), top: rc.top, right: rc.right - sc(10), bottom: rc.top + sc(1).max(1) }, line, 0);
@@ -319,14 +345,11 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
             SelectObject(dc, f_glyph);
             text(dc, if folder == open_group { "\u{E838}" } else { "\u{E8B7}" }, icon, ink(mix(pal().accent, white, 0.15)), DT_CENTER);
         } else {
-            let ic = ICONS.with_borrow_mut(|m| {
-                *m.entry(app.path.clone()).or_insert_with(|| {
-                    let t = lnk_target(&app.path);
-                    lnk_icon(&app.path, &t)
-                })
-            });
-            if !ic.is_null() {
-                crate::mac::draw_icon(dc, ic, icon.left as f32, icon.top as f32, sc(24) as f32, 0.0);
+            let ic = ICONS.with_borrow(|m| m.get(&app.path).copied());
+            match ic {
+                Some(h) if !h.is_null() => crate::mac::draw_icon(dc, h, icon.left as f32, icon.top as f32, sc(24) as f32, 0.0),
+                None => enqueue_icon(app.path.clone(), icon_px().max(sc(48))),
+                _ => {}
             }
         }
         // at the right: what Enter does, or that the app is new; the name has the rest of the row

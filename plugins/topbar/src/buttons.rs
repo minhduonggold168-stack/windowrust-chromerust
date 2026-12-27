@@ -663,8 +663,14 @@ pub(super) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return NONE;
     }
     if x >= l.apps.0 {
-        // no chevron when nothing is hidden: the first kept icon then sits in its slot
-        return TAPP + (x - l.apps.0) / sc(24).max(1) + i32::from(!tray::chevron_shown());
+        // Keep tray hitboxes contiguous: no dead cracks between chevron, tray icons, and system pill.
+        let cell = sc(24).max(1);
+        let slot = (x - l.apps.0) / cell + i32::from(!tray::chevron_shown());
+        let max_slot = bar_idx().len() as i32;
+        if mac_dock() && slot > max_slot && l.sys.0 > l.apps.0 {
+            return if mac::bell_w() > 0 && x >= mac::bell_x(&l) { BELL } else { LANG };
+        }
+        return TAPP + slot.min(max_slot);
     }
     if !l.btn_x.is_empty() {
         let lead_n = l.lead + i32::from(!sl);
